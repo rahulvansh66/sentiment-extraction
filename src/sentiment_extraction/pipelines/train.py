@@ -137,9 +137,15 @@ def register_model(run_id: str, model_uri: str, metrics: dict, tags: dict) -> st
 
 def model_identity(s3, bucket: str, model_uri: str) -> dict:
     """Pin the exact model object. The bucket is versioned, so (uri, VersionId) stays valid even if the key is
-    ever overwritten; the ETag detects a modified copy."""
+    ever overwritten; the ETag detects a modified copy. Returns {} if there is no model object: SageMaker reports
+    a model URI even when /opt/ml/model was empty (train.save_model: false, e.g. smoke runs) and uploads nothing."""
     key = model_uri.split(f"s3://{bucket}/", 1)[1]
-    head = s3.head_object(Bucket=bucket, Key=key)
+    try:
+        head = s3.head_object(Bucket=bucket, Key=key)
+    except s3.exceptions.ClientError as ex:
+        if ex.response["Error"]["Code"] in ("404", "NoSuchKey", "NotFound"):
+            return {}
+        raise
     return {"model_s3_version_id": head.get("VersionId", ""), "model_etag": head["ETag"].strip('"'),
             "model_bytes": head["ContentLength"]}
 
@@ -155,6 +161,11 @@ def finalize(sm, s3, bucket: str, name: str, run_id: str, git_sha: str, data_md5
         "model_uri": d.get("ModelArtifacts", {}).get("S3ModelArtifacts", ""),
         "output_uri": f"s3://{bucket}/output/{name}/output/output.tar.gz",
     }
+    identity = {}
+    if status == "Completed" and final["model_uri"]:
+        identity = model_identity(s3, bucket, final["model_uri"])
+        if not identity:  # no model was saved: don't record a URI that points at nothing
+            final["model_uri"] = ""
     if status != "Completed":
         final["failure_reason"] = d.get("FailureReason", "")
     mu.set_tags(run_id, final)
@@ -173,9 +184,7 @@ def finalize(sm, s3, bucket: str, name: str, run_id: str, git_sha: str, data_md5
         metrics = json.load(tar.extractfile("metrics.json"))
     report_dir.mkdir(parents=True, exist_ok=True)
     (report_dir / "metrics.json").write_text(json.dumps(metrics, indent=2) + "\n", encoding="utf-8")
-    identity = {}
-    if final["model_uri"]:
-        identity = model_identity(s3, bucket, final["model_uri"])
+    if identity:
         if report_dir.name == "train":  # smoke runs are never registered
             version = register_model(run_id, final["model_uri"], metrics,
                                      {"git_sha": git_sha, "data_md5": data_md5, **identity})

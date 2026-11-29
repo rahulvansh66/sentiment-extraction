@@ -200,6 +200,11 @@ def test_model_identity_pins_s3_version():
     assert ident == {"model_s3_version_id": "v1", "model_etag": "etag123", "model_bytes": 7}
 
 
+def test_model_identity_empty_when_no_model_saved():
+    # save_model: false -> SageMaker still reports a model URI but uploads nothing
+    assert train_pipeline.model_identity(FakeS3(), "bkt", "s3://bkt/output/job/output/model.tar.gz") == {}
+
+
 def test_registration_failure_is_not_fatal(monkeypatch):
     def boom(*a, **k):
         raise RuntimeError("registry unavailable")
