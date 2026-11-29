@@ -1,9 +1,20 @@
 {
   "runner": "local",
-  "job_name": "se-preprocess-local-1cfcad7a-20261129-195629",
+  "job_name": "se-preprocess-local-af942928-20261129-222323",
   "raw_md5": "1b73903fcd652bef0b18f42a3af41810",
-  "config_hash": "7c56497954ef",
-  "git_sha": "1cfcad7a868c8902bd3b76221d9a1d76ec3a0424",
+  "raw_provenance": {
+    "desc": "Kaggle \"Tweet Sentiment Extraction\" competition data, unmodified",
+    "source": "https://www.kaggle.com/competitions/tweet-sentiment-extraction/data",
+    "source_archive": "tweet-sentiment-extraction.zip (Kaggle competition download)",
+    "license": "Kaggle competition rules (see the competition's Rules tab)",
+    "retrieved": "2026-11-28",
+    "files": {
+      "train.csv": "Kaggle train.csv, labelled (md5 aa8a4b0f80d7185983bcf1cd2c95aa3e)",
+      "inference.csv": "Kaggle test.csv renamed, unlabelled (md5 fbf0a1f6ddd2a5e452bf63f08695f614)"
+    }
+  },
+  "config_hash": "033d6c969c93",
+  "git_sha": "af9429289a7a4f2e2d64f07a762e9ffc6d4494ef",
   "git_branch": "feat/sagemaker-training",
   "git_remote": "https://github.com/rahulvansh66/sentiment-extraction.git",
   "git_dirty": false,
@@ -14,7 +25,14 @@
     "scikit-learn": "1.9.1"
   },
   "cloudwatch_log_group": "/sentiment-extraction/dev/pipelines",
-  "cloudwatch_log_stream": "se-preprocess-local-1cfcad7a-20261129-195629",
-  "cloudwatch_url": "https://us-east-1.console.aws.amazon.com/cloudwatch/home?region=us-east-1#logsV2:log-groups/log-group/$252Fsentiment-extraction$252Fdev$252Fpipelines/log-events/se-preprocess-local-1cfcad7a-20261129-195629",
-  "mlflow_run_id": "9facda6fc7e847eba7d9fc6c7ba10590"
+  "cloudwatch_log_stream": "se-preprocess-local-af942928-20261129-222323",
+  "cloudwatch_url": "https://us-east-1.console.aws.amazon.com/cloudwatch/home?region=us-east-1#logsV2:log-groups/log-group/$252Fsentiment-extraction$252Fdev$252Fpipelines/log-events/se-preprocess-local-af942928-20261129-222323",
+  "output_md5": "682f061a058d463e3054b68439c1e61e",
+  "output_files": {
+    "inference.csv": "fbf0a1f6ddd2a5e452bf63f08695f614",
+    "meta.json": "1e3fa48ee72f5a5228a44e89813131df",
+    "test.csv": "c7049190f6bc2fea13bb1a5d05911940",
+    "train_folds.csv": "b558d28a514ab917401a5d4a7ce94096"
+  },
+  "mlflow_run_id": "b2a42ef47b034f9a8cbcf8e9208bacc5"
 }

@@ -10,21 +10,21 @@ stages:
       nfiles: 2
     - path: entrypoints/sm_preprocess.py
       hash: md5
-      md5: 37034fea046973b4bf37ea16a7c2dba2
-      size: 1424
+      md5: 97a60ebdd4cc35fbef0e853623399e6d
+      size: 1182
     - path: requirements/sagemaker.txt
       hash: md5
       md5: 590486e728254e0f0d53b682b9a85b8f
       size: 275
     - path: src/sentiment_extraction/data
       hash: md5
-      md5: 71e3f2d7a89302bd0f37df98299a0711.dir
-      size: 38368
+      md5: d83538c42e8ba63238bc7160942d2e41.dir
+      size: 45266
       nfiles: 6
     - path: src/sentiment_extraction/pipelines/preprocess.py
       hash: md5
-      md5: f6d0d7ad701d003811b0e6c6ac8d269a
-      size: 7838
+      md5: 410ad32965277ebfd8a3077c863cca94
+      size: 8541
     params:
       config/config.yaml:
         data:
@@ -32,8 +32,9 @@ stages:
           train_file: train.csv
           inference_file: inference.csv
           processed_dir: data/processed
-          n_folds: 5
+          n_folds: 3
           seed: 42
+          test_size: 0.1
         preprocess.fix_mojibake: true
         preprocess.max_len_multiple: 32
         preprocess.split_punct: true
@@ -41,10 +42,10 @@ stages:
     outs:
     - path: data/processed
       hash: md5
-      md5: 0f653f93294828f9139a238dc9f25e00.dir
-      size: 4020122
-      nfiles: 3
+      md5: 682f061a058d463e3054b68439c1e61e.dir
+      size: 4014957
+      nfiles: 4
     - path: reports/preprocess/run.json
       hash: md5
-      md5: 8980998663fc3bfe4b1eb04d9fa3ce1c
-      size: 948
+      md5: 9e669eec79e486a6887f53c79a26c69b
+      size: 1860
