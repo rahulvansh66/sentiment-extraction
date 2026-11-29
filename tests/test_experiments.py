@@ -144,3 +144,17 @@ def test_other_tokenizer_is_measured_and_gated(tokenizers):
     assert meta["max_len"] == 128 and meta["model_name"] == "roberta-base"  # input meta not mutated
     with pytest.raises(ValueError, match="min_token_recovery"):
         codec_for_tokenizer(tok, "microsoft/deberta-v3-base", meta, labelled.head(200), infer.head(0), 32, 0.999)
+
+
+# ---------------------------------------------------------------- job environment parity
+def test_job_requirements_pinned_to_uv_lock():
+    """Every package pinned for SageMaker jobs must match uv.lock, so jobs load tokenizers exactly like local runs.
+    (The DLC's protobuf 6.x broke sentencepiece 0.2.3, built against protobuf 7.36.)"""
+    import re
+    import tomllib
+    locked = {p["name"]: p["version"] for p in tomllib.loads((REPO_ROOT / "uv.lock").read_text("utf-8"))["package"]}
+    pins = dict(re.findall(r"^([A-Za-z0-9_.-]+)==([^\s#]+)", (REPO_ROOT / "requirements" / "sagemaker.txt")
+                           .read_text("utf-8"), re.M))
+    assert {"transformers", "sentencepiece", "protobuf"} <= set(pins)
+    for name, version in pins.items():
+        assert locked.get(name) == version, f"{name}=={version} in requirements/sagemaker.txt, uv.lock has {locked.get(name)}"

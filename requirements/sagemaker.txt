@@ -1,6 +1,8 @@
 # Extra packages installed inside the AWS PyTorch DLC (torch, numpy, pandas, scikit-learn ship with the image).
 # Pinned to uv.lock versions so jobs tokenize exactly like local runs. Exact versions are logged per job.
 transformers==5.24.1
-sentencepiece==0.2.3   # DeBERTa-v3 tokenizer (SentencePiece); unused by RoBERTa. protobuf comes with mlflow-skinny
+sentencepiece==0.2.3   # DeBERTa-v3 tokenizer (SentencePiece); unused by RoBERTa
+protobuf==7.36.2       # sentencepiece's generated code needs runtime >= 7.36.1; the DLC ships 6.x and
+                       # mlflow-skinny (<8) would keep it -> tokenizer load fails (job se-deberta-...-002418)
 mlflow-skinny==3.18.0
 pyyaml==6.0.4
