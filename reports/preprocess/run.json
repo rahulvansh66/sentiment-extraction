@@ -1,0 +1,20 @@
+{
+  "runner": "local",
+  "job_name": "se-preprocess-local-1cfcad7a-20261129-195629",
+  "raw_md5": "1b73903fcd652bef0b18f42a3af41810",
+  "config_hash": "7c56497954ef",
+  "git_sha": "1cfcad7a868c8902bd3b76221d9a1d76ec3a0424",
+  "git_branch": "feat/sagemaker-training",
+  "git_remote": "https://github.com/rahulvansh66/sentiment-extraction.git",
+  "git_dirty": false,
+  "package_versions": {
+    "transformers": "5.24.1",
+    "tokenizers": "0.23.3",
+    "pandas": "3.1.1",
+    "scikit-learn": "1.9.1"
+  },
+  "cloudwatch_log_group": "/sentiment-extraction/dev/pipelines",
+  "cloudwatch_log_stream": "se-preprocess-local-1cfcad7a-20261129-195629",
+  "cloudwatch_url": "https://us-east-1.console.aws.amazon.com/cloudwatch/home?region=us-east-1#logsV2:log-groups/log-group/$252Fsentiment-extraction$252Fdev$252Fpipelines/log-events/se-preprocess-local-1cfcad7a-20261129-195629",
+  "mlflow_run_id": "9facda6fc7e847eba7d9fc6c7ba10590"
+}
