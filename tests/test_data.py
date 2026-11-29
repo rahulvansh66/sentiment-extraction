@@ -49,7 +49,7 @@ def tokenizer():
 
 @pytest.fixture(scope="module")
 def notebook_parity(tmp_path_factory):
-    return _run(tmp_path_factory, "parity", test_size=0.0)
+    return _run(tmp_path_factory, "parity", test_size=0.0, n_folds=5)  # the notebook used 5 folds
 
 
 @pytest.fixture(scope="module")

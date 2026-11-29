@@ -8,7 +8,7 @@ def test_default_config_loads():
     assert cfg.model.name == "roberta-base"
     assert cfg.sagemaker.instance_type == "ml.g4dn.xlarge"
     assert cfg.sagemaker.use_spot is True
-    assert (cfg.train.lr, cfg.train.batch_size, cfg.train.epochs, cfg.train.fold) == (3e-5, 32, 3, 0)
+    assert (cfg.train.lr, cfg.train.batch_size, cfg.train.epochs, cfg.train.fold) == (3e-5, 32, 3, -1)
     assert "us-east-1" in cfg.image("gpu") and "-gpu-" in cfg.image("gpu")
     assert "-cpu-" in cfg.image("cpu")
 

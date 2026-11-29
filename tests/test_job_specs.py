@@ -40,7 +40,7 @@ def test_training_spec_valid_and_spot(sm_model):
 def test_all_folds_scales_runtime(sm_model):
     cfg = load_config(overrides={"train.fold": -1})
     spec = smu.training_job_spec(cfg, INFRA, "n", "s3://b/c", "s3://b/d/", "s3://b/r/", "r", "s" * 40)
-    assert spec["StoppingCondition"]["MaxRuntimeInSeconds"] == 5 * cfg.sagemaker.max_runtime_s
+    assert spec["StoppingCondition"]["MaxRuntimeInSeconds"] == cfg.data.n_folds * cfg.sagemaker.max_runtime_s
 
 
 def test_processing_spec_valid(sm_model):
