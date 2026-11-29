@@ -158,3 +158,20 @@ def test_job_requirements_pinned_to_uv_lock():
     assert {"transformers", "sentencepiece", "protobuf"} <= set(pins)
     for name, version in pins.items():
         assert locked.get(name) == version, f"{name}=={version} in requirements/sagemaker.txt, uv.lock has {locked.get(name)}"
+
+
+# ---------------------------------------------------------------- one-off compute overrides
+def test_compute_overrides_parsed_and_typed():
+    got = train_pipeline.parse_compute_overrides(["sagemaker.instance_type=ml.g5.xlarge", "sagemaker.use_spot=false",
+                                                  "sagemaker.max_runtime_s=7200"])
+    assert got == {"sagemaker.instance_type": "ml.g5.xlarge", "sagemaker.use_spot": False,
+                   "sagemaker.max_runtime_s": 7200}
+    cfg = load_config(overrides=got, experiment="deberta-v3-base")
+    assert cfg.sagemaker.instance_type == "ml.g5.xlarge" and cfg.model.name == "microsoft/deberta-v3-base"
+
+
+@pytest.mark.parametrize("item", ["train.lr=1e-5", "model.name=roberta-large", "data.seed=1", "sagemaker",
+                                  "sagemaker.a.b=1"])
+def test_compute_overrides_reject_non_compute_keys(item):
+    with pytest.raises(SystemExit, match="sagemaker.<key>=<value>"):
+        train_pipeline.parse_compute_overrides([item])

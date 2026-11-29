@@ -35,12 +35,16 @@ def main(argv=None):
     p.add_argument("--config", default=str(REPO_ROOT / "config" / "config.yaml"))
     p.add_argument("--smoke", action="store_true", help="1 epoch on 2k rows, no model save")
     p.add_argument("--exp", metavar="NAME", help="experiment overlay config/experiments/<NAME>.yaml")
+    p.add_argument("--set", action="append", default=[], metavar="sagemaker.KEY=VALUE",
+                   help="one-off compute override, e.g. --set sagemaker.instance_type=ml.g5.xlarge (recorded in "
+                        "the resolved config and MLflow; only the sagemaker section, so results stay comparable)")
     p.add_argument("--attach", metavar="JOB_NAME", help="wait for / finalize an existing job instead of launching")
     a = p.parse_args(argv)
     if a.attach:
         return attach(a.attach, a.config)
 
-    overrides = {"train.epochs": 1, "train.save_model": False} if a.smoke else None
+    cli_overrides = parse_compute_overrides(a.set)
+    overrides = {**({"train.epochs": 1, "train.save_model": False} if a.smoke else {}), **cli_overrides}
     cfg = load_config(a.config, overrides, a.exp)
     report_dir = report_dir_for(cfg.experiment, a.smoke)
 
@@ -70,6 +74,7 @@ def main(argv=None):
     lineage_tags = {
         "stage": "smoke" if a.smoke else "train", "sagemaker_job_name": name,
         "experiment": cfg.experiment or "baseline", "backbone": cfg.model.name,
+        "cli_overrides": json.dumps(cli_overrides, sort_keys=True) if cli_overrides else "",
         "sagemaker_console": smu.console_url(cfg.project.region, "training", name),
         "data_md5": data_md5, "data_uri": data_uri, "raw_md5": raw_md5,
         "code_uri": code_uri, "code_sha256": code_sha, "config_uri": config_uri,
@@ -108,6 +113,19 @@ def main(argv=None):
 
     finalize(sm, s3, infra.bucket, name, run_id, info["git_sha"], data_md5, report_dir,
              register=not a.smoke and not cfg.experiment)
+
+
+def parse_compute_overrides(items: list[str]) -> dict:
+    """`--set sagemaker.instance_type=ml.g5.xlarge` -> {"sagemaker.instance_type": "ml.g5.xlarge"}. Values are YAML
+    (so `false`/`7200` get their types). Only compute settings may be overridden from the command line: anything
+    that changes the result belongs in a committed config or experiment overlay."""
+    out = {}
+    for item in items:
+        key, sep, value = item.partition("=")
+        if not sep or not key.startswith("sagemaker.") or key.count(".") != 1:
+            raise SystemExit(f"--set {item!r}: expected sagemaker.<key>=<value>")
+        out[key] = yaml.safe_load(value)
+    return out
 
 
 def report_dir_for(experiment: str, smoke: bool):
