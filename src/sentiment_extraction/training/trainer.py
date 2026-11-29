@@ -7,6 +7,8 @@
     train_*  fixed sample of the training folds, at every eval, same code path as val (overfitting gap)
     test_*   labelled holdout (data/processed/test.csv), ONCE per fold with the selected checkpoint;
              never used for selection. With several folds, test_ensemble_* scores the averaged logits.
+- Inference: each fold's selected checkpoint also scores the unlabelled data/processed/inference.csv; the logits
+  are averaged over the trained folds and decoded into submission.csv (`id,selected_text`).
 - Spot-safe: per-epoch checkpoints in `checkpoint_dir`; a finished fold writes done.json and is skipped on restart.
 
 Prints `key=value` lines that SageMaker MetricDefinitions parse; `log_fn` mirrors them to MLflow.
@@ -29,6 +31,7 @@ from torch.utils.data import DataLoader, TensorDataset
 from sentiment_extraction.config import TrainConfig
 from sentiment_extraction.data.span_codec import SpanCodec, predict_span
 from sentiment_extraction.evaluation.metrics import span_metrics
+from sentiment_extraction.evaluation.submission import SOURCE_ID, SUBMISSION_FILE, with_output_id, write_submission
 
 MASK_VALUE = -1e4  # not -inf, so fp16/AMP stays finite
 LogFn = Callable[[dict, int | None], None]
@@ -51,6 +54,12 @@ def pick_precision(requested: str, device: torch.device) -> str:
 def encode_df(df: pd.DataFrame, codec: SpanCodec):
     encs = [codec.encode(s, t, a, b) for s, t, a, b in zip(df["sentiment"], df["text"], df["start_char"], df["end_char"])]
     keys = ("input_ids", "attention_mask", "context_mask", "start_position", "end_position")
+    return TensorDataset(*[torch.tensor([e[k] for e in encs]) for k in keys]), [e["offsets"] for e in encs]
+
+
+def encode_unlabelled(df: pd.DataFrame, codec: SpanCodec):
+    encs = [codec.encode(s, t) for s, t in zip(df["sentiment"], df["text"])]
+    keys = ("input_ids", "attention_mask", "context_mask")
     return TensorDataset(*[torch.tensor([e[k] for e in encs]) for k in keys]), [e["offsets"] for e in encs]
 
 
@@ -103,15 +112,39 @@ def evaluate(model, loader, df, offsets, device, autocast_kw, top_k, prefix="val
     return {loss_key(prefix): loss_sum / len(df), **metrics}, preds, scores, starts, ends
 
 
+@torch.no_grad()
+def predict_logits(model, loader, device, autocast_kw):
+    """Eval-mode pass over an unlabelled split. Returns masked (start logits, end logits)."""
+    model.eval()
+    starts, ends = [], []
+    for ids, att, cmask in loader:
+        ids, att, cmask = (x.to(device) for x in (ids, att, cmask))
+        with torch.autocast(**autocast_kw):
+            out = model(input_ids=ids, attention_mask=att)
+        s, e = masked_logits(out, cmask)
+        starts.append(s.float().cpu().numpy()); ends.append(e.float().cpu().numpy())
+    model.train()
+    return np.concatenate(starts), np.concatenate(ends)
+
+
+def save_logits(name: str, starts, ends, ids, dirs) -> None:
+    for d in filter(None, dirs):
+        os.makedirs(d, exist_ok=True)
+        np.savez_compressed(os.path.join(d, name), start=starts, end=ends, id=np.asarray(ids))
+
+
 class FoldTrainer:
     def __init__(self, cfg: TrainConfig, model_name: str, codec: SpanCodec, tokenizer, device: torch.device,
                  model_dir: str, output_dir: str, checkpoint_dir: str = "", log_fn: LogFn = print_log,
-                 max_train_samples: int = 0, max_val_samples: int = 0, test_df: pd.DataFrame | None = None):
+                 max_train_samples: int = 0, max_val_samples: int = 0, test_df: pd.DataFrame | None = None,
+                 inference_df: pd.DataFrame | None = None):
         self.cfg, self.model_name, self.codec, self.tokenizer, self.device = cfg, model_name, codec, tokenizer, device
         self.model_dir, self.output_dir, self.checkpoint_dir = model_dir, output_dir, checkpoint_dir
         self.log_fn, self.max_train_samples, self.max_val_samples = log_fn, max_train_samples, max_val_samples
         self.test_df = test_df if test_df is not None and len(test_df) else None
+        self.inference_df = inference_df if inference_df is not None and len(inference_df) else None
         self._test_enc = None  # encoded once, shared by every fold
+        self._inference_loader = None
 
     def _split(self, df: pd.DataFrame, fold: int):
         c = self.cfg
@@ -136,13 +169,20 @@ class FoldTrainer:
         return self._test_enc
 
     def _save_test_outputs(self, fold: int, preds, scores, starts, ends, ckpt_dir: str) -> None:
-        self.test_df.assign(pred=preds, jaccard=scores).to_csv(
+        with_output_id(self.test_df.assign(pred=preds, jaccard=scores)).to_csv(
             os.path.join(self.output_dir, f"test_preds_fold{fold}.csv"), index=False)
         # logits are kept (also in the checkpoint dir, which survives spot restarts) for the fold ensemble
-        for d in filter(None, (self.output_dir, ckpt_dir)):
-            os.makedirs(d, exist_ok=True)
-            np.savez_compressed(os.path.join(d, f"test_logits_fold{fold}.npz"), start=starts, end=ends,
-                                textID=self.test_df["textID"].values)
+        save_logits(f"test_logits_fold{fold}.npz", starts, ends, self.test_df[SOURCE_ID].values,
+                    (self.output_dir, ckpt_dir))
+
+    def _predict_inference(self, model, fold: int, autocast_kw: dict, ckpt_dir: str) -> None:
+        if self._inference_loader is None:
+            ds, _ = encode_unlabelled(self.inference_df, self.codec)
+            self._inference_loader = DataLoader(ds, batch_size=self.cfg.batch_size * 4, shuffle=False)
+        starts, ends = predict_logits(model, self._inference_loader, self.device, autocast_kw)
+        save_logits(f"inference_logits_fold{fold}.npz", starts, ends, self.inference_df[SOURCE_ID].values,
+                    (self.output_dir, ckpt_dir))
+        print(f"fold {fold}: scored {len(self.inference_df)} inference rows", flush=True)
 
     def train_fold(self, df: pd.DataFrame, fold: int) -> dict:
         from transformers import AutoModelForQuestionAnswering, get_linear_schedule_with_warmup
@@ -255,9 +295,9 @@ class FoldTrainer:
 
         os.makedirs(self.output_dir, exist_ok=True)
         if best_oof is not None:
-            best_oof.to_csv(os.path.join(self.output_dir, f"oof_fold{fold}.csv"), index=False)
+            with_output_id(best_oof).to_csv(os.path.join(self.output_dir, f"oof_fold{fold}.csv"), index=False)
             np.savez_compressed(os.path.join(self.output_dir, f"oof_logits_fold{fold}.npz"),
-                                start=best_logits[0], end=best_logits[1], textID=best_oof["textID"].values)
+                                start=best_logits[0], end=best_logits[1], id=best_oof[SOURCE_ID].values)
 
         result = {"fold": fold}
         if best_state is not None:
@@ -270,6 +310,8 @@ class FoldTrainer:
                 self.log_fn({"fold": fold, **test_metrics}, global_step)
                 self._save_test_outputs(fold, preds, scores, s_log, e_log, ckpt_dir)
                 result.update(test_metrics)
+            if self.inference_df is not None:
+                self._predict_inference(model, fold, autocast_kw, ckpt_dir)
             if c.save_model:
                 out_dir = os.path.join(self.model_dir, f"fold{fold}")
                 model.save_pretrained(out_dir)
@@ -288,19 +330,45 @@ class FoldTrainer:
         return result
 
 
-def ensemble_test(test_df: pd.DataFrame, codec: SpanCodec, folds: list[int], dirs: list[str], top_k: int) -> dict:
-    """Average the folds' test logits (the usual way to use a K-fold model) and score once."""
+def mean_fold_logits(split: str, folds: list[int], dirs: list[str]):
+    """Average `<split>_logits_fold<k>.npz` over the folds (output dir first, then the spot-safe checkpoint dirs).
+    Returns (start, end) or None if any fold is missing."""
     starts, ends = [], []
     for k in folds:
-        path = next((p for d in dirs if d and os.path.exists(p := os.path.join(d, f"test_logits_fold{k}.npz"))), None)
+        name = f"{split}_logits_fold{k}.npz"
+        path = next((p for d in dirs if d and os.path.exists(p := os.path.join(d, name))), None)
         if path is None:
-            print(f"ensemble: test logits for fold {k} missing, skipping ensemble", flush=True)
-            return {}
+            print(f"ensemble: {split} logits for fold {k} missing, skipping {split} ensemble", flush=True)
+            return None
         z = np.load(path, allow_pickle=True)
         starts.append(z["start"]); ends.append(z["end"])
+    return np.mean(starts, 0), np.mean(ends, 0)
+
+
+def ensemble_test(test_df: pd.DataFrame, codec: SpanCodec, folds: list[int], dirs: list[str], top_k: int) -> dict:
+    """Average the folds' test logits (the usual way to use a K-fold model) and score once."""
+    logits = mean_fold_logits("test", folds, dirs)
+    if logits is None:
+        return {}
     offsets = [codec.encode(s, t)["offsets"] for s, t in zip(test_df["sentiment"], test_df["text"])]
-    metrics, _, _ = decode_and_score(test_df, offsets, np.mean(starts, 0), np.mean(ends, 0), top_k, "test_ensemble")
+    metrics, _, _ = decode_and_score(test_df, offsets, *logits, top_k, "test_ensemble")
     return metrics
+
+
+def write_inference_submission(inference_df: pd.DataFrame, codec: SpanCodec, folds: list[int], dirs: list[str],
+                               top_k: int, output_dir: str) -> str:
+    """Fold-averaged logits on the inference set -> spans (same decoding + neutral rule as every scored split)
+    -> submission.csv. Returns the file path, or "" if a fold's logits are missing."""
+    logits = mean_fold_logits("inference", folds, dirs)
+    if logits is None:
+        return ""
+    offsets = [codec.encode(s, t)["offsets"] for s, t in zip(inference_df["sentiment"], inference_df["text"])]
+    preds = [predict_span(sent, text, s, e, off, top_k=top_k)
+             for sent, text, s, e, off in zip(inference_df["sentiment"], inference_df["text"], *logits, offsets)]
+    path = os.path.join(output_dir, SUBMISSION_FILE)
+    n = write_submission(inference_df[SOURCE_ID], preds, path)
+    print(f"submission: {n} rows from {len(folds)} fold(s) -> {path}", flush=True)
+    return path
 
 
 def summarize(results: list[dict]) -> dict:
@@ -337,21 +405,27 @@ def run_training(cfg: TrainConfig, model_name: str, data_dir: str, model_dir: st
     test_df = pd.read_csv(test_path, keep_default_na=False) if os.path.exists(test_path) else None
     if test_df is None:
         print("no test.csv in the data channel: test_* metrics are skipped", flush=True)
+    inference_path = os.path.join(data_dir, "inference.csv")
+    inference_df = pd.read_csv(inference_path, keep_default_na=False) if os.path.exists(inference_path) else None
+    if inference_df is None:
+        print("no inference.csv in the data channel: no submission file", flush=True)
     tokenizer = AutoTokenizer.from_pretrained(model_name)
     codec = SpanCodec(tokenizer, meta["max_len"], meta["split_punct"], meta["fix_mojibake"])
 
     trainer = FoldTrainer(cfg, model_name, codec, tokenizer, device, model_dir, output_dir, checkpoint_dir,
-                          log_fn, max_train_samples, max_val_samples, test_df)
+                          log_fn, max_train_samples, max_val_samples, test_df, inference_df)
     folds = sorted(int(k) for k in df["kfold"].unique()) if cfg.fold == -1 else [cfg.fold]
     results = [trainer.train_fold(df, k) for k in folds]
 
     summary = summarize(results)
+    ckpt_dirs = [os.path.join(checkpoint_dir, f"fold{k}") for k in folds] if checkpoint_dir else []
     if test_df is not None and len(folds) > 1:
-        ckpt_dirs = [os.path.join(checkpoint_dir, f"fold{k}") for k in folds] if checkpoint_dir else []
         summary.update(ensemble_test(test_df, codec, folds, [output_dir, *ckpt_dirs], cfg.top_k))
     summary["folds"] = results
 
     os.makedirs(output_dir, exist_ok=True)
+    if trainer.inference_df is not None:
+        write_inference_submission(trainer.inference_df, codec, folds, [output_dir, *ckpt_dirs], cfg.top_k, output_dir)
     with open(os.path.join(output_dir, "metrics.json"), "w") as f:
         json.dump(summary, f, indent=2)
     if cfg.save_model:

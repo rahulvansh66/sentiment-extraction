@@ -99,6 +99,22 @@ and `*_loss`. The training-sample loss is `train_eval_loss`, because `train_loss
 Each run also logs its input data as an MLflow dataset whose digest is the DVC md5. The artifacts are
 `oof_fold<k>.csv`, `test_preds_fold<k>.csv` and logits `.npz` files, for error analysis and ensembling.
 
+### Predictions for the inference set (`submission.csv`)
+
+Each trained fold's selected checkpoint also scores the unlabelled `data/processed/inference.csv`. The logits are
+averaged over the folds and decoded with the same rules as every scored split, including the neutral rule. The
+result is written to `submission.csv`, which is in the job output, in MLflow (`outputs/`) and in
+`reports/train/submission.csv`:
+
+```
+id,selected_text
+f87dea47db,"Last session of the day  http://twitpic.com/67ezh"
+```
+
+Every per-tweet file that training writes names the tweet column `id`: the submission, the oof/test predictions,
+and the logits `.npz` files. `data/processed/*.csv` keeps Kaggle's `textID`, so changing the output naming does not
+create a new data version.
+
 ## Lineage and reproducibility
 
 Full write-up: [docs/ref/ml-lineage.md](docs/ref/ml-lineage.md).
