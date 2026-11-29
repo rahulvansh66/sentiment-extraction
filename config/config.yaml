@@ -12,7 +12,7 @@ data:
   train_file: train.csv
   inference_file: inference.csv       # unlabelled Kaggle "test" set
   processed_dir: data/processed
-  n_folds: 5
+  n_folds: 3
   seed: 42
   test_size: 0.1           # stratified labelled holdout split off before the folds; 0 = none (notebook parity)
 
@@ -30,7 +30,7 @@ model:
   name: roberta-base
 
 train:
-  fold: 0                  # -1 = all folds in one job
+  fold: -1                 # -1 = all folds in one job
   epochs: 3
   lr: 3.0e-5
   batch_size: 32
