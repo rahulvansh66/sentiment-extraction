@@ -130,3 +130,72 @@ stages:
       hash: md5
       md5: cd179f885276c51b4258eac9def8d12d
       size: 836
+  predict:
+    cmd: python -m sentiment_extraction.pipelines.predict
+    deps:
+    - path: data/processed
+      hash: md5
+      md5: 682f061a058d463e3054b68439c1e61e.dir
+      size: 4014957
+      nfiles: 4
+    - path: entrypoints/sm_predict.py
+      hash: md5
+      md5: edb62badbaebf7709337fc2231bfe080
+      size: 3247
+    - path: reports/train/run.json
+      hash: md5
+      md5: cd179f885276c51b4258eac9def8d12d
+      size: 836
+    - path: requirements/sagemaker.txt
+      hash: md5
+      md5: 590486e728254e0f0d53b682b9a85b8f
+      size: 275
+    - path: src/sentiment_extraction/data
+      hash: md5
+      md5: 3c201de8ff50602a06ae2101e72ff4e4.dir
+      size: 16030
+      nfiles: 3
+    - path: src/sentiment_extraction/evaluation
+      hash: md5
+      md5: 105adf1db78ed0a50968423257a51804.dir
+      size: 3647
+      nfiles: 3
+    - path: src/sentiment_extraction/inference
+      hash: md5
+      md5: 58672875781818488703b1ab5af6878b.dir
+      size: 5008
+      nfiles: 2
+    - path: src/sentiment_extraction/pipelines/predict.py
+      hash: md5
+      md5: 4fd299960ee52ab5f351cc7372012377
+      size: 10648
+    - path: src/sentiment_extraction/pipelines/sagemaker.py
+      hash: md5
+      md5: cfc393dcf9a00388f79fbb28f2a9c35f
+      size: 13381
+    - path: src/sentiment_extraction/training/trainer.py
+      hash: md5
+      md5: 2c7cbc1106180b811e3171b42683df52
+      size: 22007
+    params:
+      config/config.yaml:
+        predict:
+          instance_type: ml.m5.xlarge
+          volume_size_gb: 10
+          max_runtime_s: 3600
+          batch_size: 64
+          verify_on_test: true
+          verify_tolerance: 0.005
+    outs:
+    - path: reports/predict/run.json
+      hash: md5
+      md5: a8927a29490cb4fa8610cb7dd78d36db
+      size: 1081
+    - path: reports/predict/submission.csv
+      hash: md5
+      md5: 624f43e693d68e732e0448011b4be6c1
+      size: 177373
+    - path: reports/predict/summary.json
+      hash: md5
+      md5: 72910b001563cc68a3572eab85136db8
+      size: 965

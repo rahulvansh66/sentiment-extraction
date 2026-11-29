@@ -1,0 +1,21 @@
+{
+  "mlflow_run_id": "aa193d50669c4149b15855994f684ffe",
+  "sagemaker_job_name": "se-predict-80a83100-20261130-010327",
+  "git_sha": "80a831002bfefe51acbb8ab4971aacd649c6c1ed",
+  "data_md5": "682f061a058d463e3054b68439c1e61e",
+  "output_uri": "s3://sentiment-extraction-dev-184089714381-use1/processing/se-predict-80a83100-20261130-010327/output/",
+  "model": {
+    "model_uri": "s3://sentiment-extraction-dev-184089714381-use1/output/se-train-fall-985b89c5-20261129-234053/output/model.tar.gz",
+    "model_etag": "1b934b618627973b744661696f60128c-158",
+    "model_s3_version_id": "cKuidFA7f8Rw9HpCPIxlVzYq3N5PTiUC",
+    "mlflow_run_id": "331c174e516049de9023f0d989800489",
+    "sagemaker_job_name": "se-train-fall-985b89c5-20261129-234053",
+    "git_sha": "985b89c5c013a301ae94cd565579e79823530c04",
+    "data_md5": "682f061a058d463e3054b68439c1e61e"
+  },
+  "verified": true,
+  "verify_test_ensemble_jaccard": 0.71754955747797,
+  "expected_test_ensemble_jaccard": 0.7174001981037199,
+  "verify_abs_diff": 0.00014935937425009094,
+  "verify_tolerance": 0.005
+}
