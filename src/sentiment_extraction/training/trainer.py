@@ -29,6 +29,7 @@ import torch.nn.functional as F
 from torch.utils.data import DataLoader, TensorDataset
 
 from sentiment_extraction.config import TrainConfig
+from sentiment_extraction.data.preprocess import codec_for_tokenizer
 from sentiment_extraction.data.span_codec import SpanCodec, predict_span
 from sentiment_extraction.evaluation.metrics import span_metrics
 from sentiment_extraction.evaluation.submission import SOURCE_ID, with_output_id
@@ -361,7 +362,7 @@ def summarize(results: list[dict]) -> dict:
 
 def run_training(cfg: TrainConfig, model_name: str, data_dir: str, model_dir: str, output_dir: str,
                  checkpoint_dir: str = "", log_fn: LogFn = print_log, max_train_samples: int = 0,
-                 max_val_samples: int = 0) -> dict:
+                 max_val_samples: int = 0, max_len_multiple: int = 32) -> dict:
     """Train the configured fold(s). Returns {<run-level metrics>, "folds": [per-fold results]}."""
     from transformers import AutoTokenizer
 
@@ -376,7 +377,13 @@ def run_training(cfg: TrainConfig, model_name: str, data_dir: str, model_dir: st
     if test_df is None:
         print("no test.csv in the data channel: test_* metrics are skipped", flush=True)
     tokenizer = AutoTokenizer.from_pretrained(model_name)
-    codec = SpanCodec(tokenizer, meta["max_len"], meta["split_punct"], meta["fix_mojibake"])
+    infer_path = os.path.join(data_dir, "inference.csv")
+    infer_df = pd.read_csv(infer_path, keep_default_na=False) if os.path.exists(infer_path) else df.iloc[:0]
+    codec, meta = codec_for_tokenizer(tokenizer, model_name, meta, pd.concat([df, test_df]) if test_df is not None
+                                      else df, infer_df, max_len_multiple, cfg.min_token_recovery)
+    print(f"codec: {codec.profile} max_len={codec.max_len} "
+          f"exact_token_recovery={meta['stats']['exact_token_recovery']:.4f} (data from {meta.get('preprocessed_with', meta['model_name'])})",
+          flush=True)
 
     trainer = FoldTrainer(cfg, model_name, codec, tokenizer, device, model_dir, output_dir, checkpoint_dir,
                           log_fn, max_train_samples, max_val_samples, test_df)
@@ -384,6 +391,8 @@ def run_training(cfg: TrainConfig, model_name: str, data_dir: str, model_dir: st
     results = [trainer.train_fold(df, k) for k in folds]
 
     summary = summarize(results)
+    summary["max_len"] = codec.max_len
+    summary["exact_token_recovery"] = meta["stats"]["exact_token_recovery"]
     ckpt_dirs = [os.path.join(checkpoint_dir, f"fold{k}") for k in folds] if checkpoint_dir else []
     if test_df is not None and len(folds) > 1:
         summary.update(ensemble_test(test_df, codec, folds, [output_dir, *ckpt_dirs], cfg.top_k))

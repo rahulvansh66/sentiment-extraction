@@ -1,0 +1,16 @@
+# Experiment overlay: DeBERTa-v3-base vs the roberta-base baseline in config/config.yaml.
+# Only the keys listed here differ from the base config; everything else (data, folds, train hparams) is inherited.
+#
+# Folds: inherited unchanged. data.n_folds / data.seed / data.test_size and preprocess.tokenizer_name are NOT
+# overridden, so the launcher reuses data/processed (dvc.lock md5 682f061a...) -> identical 3 folds + holdout as
+# the baseline. Do not change preprocess.* here: that invalidates the DVC preprocess stage and re-draws the folds.
+#
+# One change at a time (CLAUDE.md): only the backbone changes. lr / batch / epochs stay at the baseline values.
+
+model:
+  name: microsoft/deberta-v3-base
+
+sagemaker:
+  instance_type: ml.g6.xlarge   # pinned: NVIDIA L4 24 GB, bf16 (DeBERTa-v3 is unstable in fp16)
+  use_spot: false               # on-demand; shares the account's 1x ml.g6.xlarge training quota with other jobs
+  max_runtime_s: 5400           # per fold; DeBERTa-v3-base is ~1.5-2x slower than roberta-base

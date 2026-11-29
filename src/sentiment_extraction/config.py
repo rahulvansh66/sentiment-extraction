@@ -12,6 +12,10 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG = REPO_ROOT / "config" / "config.yaml"
+EXPERIMENTS_DIR = REPO_ROOT / "config" / "experiments"
+# An experiment overlay may only change what is trained and where. data/preprocess define the dataset version
+# (DVC-tracked); changing them in an overlay would log a config that does not match the data the job receives.
+OVERLAY_SECTIONS = {"model", "train", "sagemaker"}
 
 
 @dataclass(frozen=True)
@@ -64,6 +68,7 @@ class TrainConfig:
     seed: int = 42
     save_model: bool = True
     train_eval_samples: int = 5000
+    min_token_recovery: float = 0.9
 
 
 @dataclass(frozen=True)
@@ -107,10 +112,12 @@ class Config:
     sagemaker: SageMakerConfig
     tracking: TrackingConfig
     source_path: str = field(default="", compare=False)
+    experiment: str = field(default="", compare=False)  # name of the config/experiments/<name>.yaml overlay, if any
 
     def to_dict(self) -> dict:
         d = dataclasses.asdict(self)
         d.pop("source_path")
+        d.pop("experiment")
         return d
 
     def image(self, kind: str) -> str:
@@ -150,21 +157,50 @@ def validate(cfg: Config) -> None:
         raise ValueError(f"data.test_size must be in [0, 0.5), got {cfg.data.test_size}")
     if cfg.predict.batch_size < 1 or not (0 <= cfg.predict.verify_tolerance < 1):
         raise ValueError("predict.batch_size must be >= 1 and predict.verify_tolerance in [0, 1)")
+    if not (0 <= t.min_token_recovery <= 1):
+        raise ValueError(f"train.min_token_recovery must be in [0, 1], got {t.min_token_recovery}")
     if t.train_eval_samples < 0:
         raise ValueError("train.train_eval_samples must be >= 0 (0 disables train-split metrics)")
 
 
-def load_config(path: str | Path = DEFAULT_CONFIG, overrides: dict | None = None) -> Config:
-    """Load YAML, apply dotted overrides (e.g. {"train.lr": 2e-5}), validate."""
+def experiment_path(name: str) -> Path:
+    # lowercase alnum and "-" only: the name goes into SageMaker job names, MLflow tags and report paths
+    if not name or len(name) > 24 or not all(c.islower() or c.isdigit() or c == "-" for c in name)             or not name[0].isalnum() or not name[-1].isalnum():
+        raise ValueError(f"invalid experiment name {name!r}: use 1-24 chars of [a-z0-9-]")
+    path = EXPERIMENTS_DIR / f"{name}.yaml"
+    if not path.exists():
+        known = sorted(p.stem for p in EXPERIMENTS_DIR.glob("*.yaml")) if EXPERIMENTS_DIR.exists() else []
+        raise FileNotFoundError(f"no experiment overlay {path} (known: {known})")
+    return path
+
+
+def apply_overlay(raw: dict, overlay: dict, name: str) -> None:
+    """Merge an experiment overlay into the base config in place (section by section, key by key)."""
+    bad = set(overlay) - OVERLAY_SECTIONS
+    if bad:
+        raise ValueError(f"experiment '{name}' may only override {sorted(OVERLAY_SECTIONS)}, got {sorted(bad)}")
+    for section, values in overlay.items():
+        if not isinstance(values, dict):
+            raise ValueError(f"experiment '{name}': section '{section}' must be a mapping")
+        raw.setdefault(section, {}).update(values)
+
+
+def load_config(path: str | Path = DEFAULT_CONFIG, overrides: dict | None = None,
+                experiment: str | None = None) -> Config:
+    """Load YAML, merge the experiment overlay (config/experiments/<experiment>.yaml), apply dotted overrides
+    (e.g. {"train.lr": 2e-5}), validate."""
     path = Path(path)
     raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if experiment:
+        apply_overlay(raw, yaml.safe_load(experiment_path(experiment).read_text(encoding="utf-8")) or {}, experiment)
     for key, value in (overrides or {}).items():
         section, name = key.split(".", 1)
         raw.setdefault(section, {})[name] = value
     missing = set(_SECTIONS) - set(raw)
     if missing:
         raise ValueError(f"config missing sections: {sorted(missing)}")
-    cfg = Config(**{s: _build(cls, raw[s] or {}, s) for s, cls in _SECTIONS.items()}, source_path=str(path))
+    cfg = Config(**{s: _build(cls, raw[s] or {}, s) for s, cls in _SECTIONS.items()}, source_path=str(path),
+                 experiment=experiment or "")
     validate(cfg)
     return cfg
 

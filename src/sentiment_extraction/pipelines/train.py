@@ -2,6 +2,9 @@
 
     dvc repro train                                            # fold/hparams from config/config.yaml
     python -m sentiment_extraction.pipelines.train --smoke     # 1 epoch on 2k rows; writes reports/smoke/
+    python -m sentiment_extraction.pipelines.train --exp deberta-v3-base [--smoke]
+                                                               # config/experiments/<name>.yaml over the base config;
+                                                               # writes reports/experiments/<name>/, never registers
     python -m sentiment_extraction.pipelines.train --attach <job>   # re-attach after the launcher died:
                                                                # wait, then finalize MLflow + reports/
 
@@ -31,14 +34,15 @@ def main(argv=None):
     p = argparse.ArgumentParser()
     p.add_argument("--config", default=str(REPO_ROOT / "config" / "config.yaml"))
     p.add_argument("--smoke", action="store_true", help="1 epoch on 2k rows, no model save")
+    p.add_argument("--exp", metavar="NAME", help="experiment overlay config/experiments/<NAME>.yaml")
     p.add_argument("--attach", metavar="JOB_NAME", help="wait for / finalize an existing job instead of launching")
     a = p.parse_args(argv)
     if a.attach:
         return attach(a.attach, a.config)
 
     overrides = {"train.epochs": 1, "train.save_model": False} if a.smoke else None
-    cfg = load_config(a.config, overrides)
-    report_dir = REPO_ROOT / "reports" / ("smoke" if a.smoke else "train")
+    cfg = load_config(a.config, overrides, a.exp)
+    report_dir = report_dir_for(cfg.experiment, a.smoke)
 
     info = lin.git_info()
     if cfg.tracking.require_clean_git:
@@ -54,6 +58,7 @@ def main(argv=None):
     mu.load_local_credentials()
 
     kind = f"{'smoke' if a.smoke else 'train'}-f{'all' if cfg.train.fold == -1 else cfg.train.fold}"
+    kind = f"{cfg.experiment}-{kind}" if cfg.experiment else kind
     name = smu.job_name(kind, info["git_sha"])
     data_uri = smu.upload_dir_once(s3, REPO_ROOT / cfg.data.processed_dir, infra.bucket, f"data/processed/{data_md5}")
     code_uri, code_sha = smu.upload_code_once(s3, infra.bucket, info["git_sha"])
@@ -64,6 +69,7 @@ def main(argv=None):
 
     lineage_tags = {
         "stage": "smoke" if a.smoke else "train", "sagemaker_job_name": name,
+        "experiment": cfg.experiment or "baseline", "backbone": cfg.model.name,
         "sagemaker_console": smu.console_url(cfg.project.region, "training", name),
         "data_md5": data_md5, "data_uri": data_uri, "raw_md5": raw_md5,
         "code_uri": code_uri, "code_sha256": code_sha, "config_uri": config_uri,
@@ -100,7 +106,15 @@ def main(argv=None):
         raise
     print(f"training job {name}\n{lineage_tags['sagemaker_console']}", flush=True)
 
-    finalize(sm, s3, infra.bucket, name, run_id, info["git_sha"], data_md5, report_dir)
+    finalize(sm, s3, infra.bucket, name, run_id, info["git_sha"], data_md5, report_dir,
+             register=not a.smoke and not cfg.experiment)
+
+
+def report_dir_for(experiment: str, smoke: bool):
+    """reports/{train,smoke}/ for the baseline (DVC outputs); reports/experiments/<name>/{train,smoke}/ otherwise,
+    so an experiment never overwrites the baseline's DVC-tracked reports."""
+    stage = "smoke" if smoke else "train"
+    return REPO_ROOT / "reports" / ("experiments/" + experiment if experiment else "") / stage
 
 
 def build_lineage(cfg, info: dict, name: str, run_id: str, tags: dict, upstream: dict, smoke: dict | None) -> dict:
@@ -150,8 +164,11 @@ def model_identity(s3, bucket: str, model_uri: str) -> dict:
             "model_bytes": head["ContentLength"]}
 
 
-def finalize(sm, s3, bucket: str, name: str, run_id: str, git_sha: str, data_md5: str, report_dir) -> dict:
-    """Wait for the job, close the MLflow run with final tags, and write reports/<stage>/{metrics,run}.json."""
+def finalize(sm, s3, bucket: str, name: str, run_id: str, git_sha: str, data_md5: str, report_dir,
+             register: bool = False) -> dict:
+    """Wait for the job, close the MLflow run with final tags, and write <report_dir>/{metrics,run}.json.
+    Only baseline (non-smoke, non-experiment) runs are registered; an experiment is promoted by moving its overlay
+    into config/config.yaml and re-running `dvc repro train`."""
     d = smu.wait_for(lambda: sm.describe_training_job(TrainingJobName=name), "TrainingJobStatus", poll_s=60)
     status = d["TrainingJobStatus"]
     train_s, bill_s = d.get("TrainingTimeInSeconds", 0), d.get("BillableTimeInSeconds", 0)
@@ -185,7 +202,7 @@ def finalize(sm, s3, bucket: str, name: str, run_id: str, git_sha: str, data_md5
     report_dir.mkdir(parents=True, exist_ok=True)
     (report_dir / "metrics.json").write_text(json.dumps(metrics, indent=2) + "\n", encoding="utf-8")
     if identity:
-        if report_dir.name == "train":  # smoke runs are never registered
+        if register:
             version = register_model(run_id, final["model_uri"], metrics,
                                      {"git_sha": git_sha, "data_md5": data_md5, **identity})
             if version:
@@ -211,10 +228,12 @@ def attach(name: str, config_path: str) -> dict:
     train_uri = next(c["DataSource"]["S3DataSource"]["S3Uri"] for c in d["InputDataConfig"] if c["ChannelName"] == "train")
     data_md5 = train_uri.rstrip("/").rsplit("/", 1)[-1]
     smoke = "max_train_samples" in d.get("HyperParameters", {})
+    experiment = job_tags.get("Experiment", "")
     mu.load_local_credentials()
-    print(f"attached to {name} (mlflow run {job_tags['MlflowRunId']}, git {job_tags['GitSha'][:8]})", flush=True)
+    print(f"attached to {name} (mlflow run {job_tags['MlflowRunId']}, git {job_tags['GitSha'][:8]}, "
+          f"experiment {experiment or 'baseline'})", flush=True)
     return finalize(sm, s3, infra.bucket, name, job_tags["MlflowRunId"], job_tags["GitSha"], data_md5,
-                    REPO_ROOT / "reports" / ("smoke" if smoke else "train"))
+                    report_dir_for(experiment, smoke), register=not smoke and not experiment)
 
 if __name__ == "__main__":
     main()

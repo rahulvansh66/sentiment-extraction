@@ -1,8 +1,14 @@
-"""Encode / decode logic for RoBERTa span extraction (question = sentiment, context = " " + tweet).
+"""Encode / decode logic for QA-style span extraction (question = sentiment, context = " " + tweet).
 
 Source of truth for what experiments/preprocessing.ipynb (§5-§8) prototyped. Behaviour must stay identical to the notebook:
 offsets always point into the RAW context (" " + text), so predictions are sliced from the original tweet.
+
+Tokenizer-agnostic: the two tokenizer conventions the codec depends on are detected once (`TokenizerProfile`), not
+hardcoded. For RoBERTa (byte-level BPE) they equal the original constants, so its encodings are byte-identical
+(pinned by tests/test_codec_golden.py). SentencePiece tokenizers (DeBERTa-v3) differ in both.
 """
+from dataclasses import dataclass
+
 import numpy as np
 
 MOJIBAKE = "ï¿½"
@@ -26,6 +32,26 @@ def fix_mojibake(context):
     return "".join(out), pos
 
 
+@dataclass(frozen=True)
+class TokenizerProfile:
+    """Tokenizer conventions the codec depends on.
+
+    space_marker:          prefix of a token that follows a space ("Ġ" byte-level BPE, "▁" SentencePiece)
+    offsets_include_space: offsets of space-prefixed tokens start AT the space (SentencePiece) instead of after it
+    """
+    space_marker: str
+    offsets_include_space: bool
+
+    @classmethod
+    def detect(cls, tokenizer) -> "TokenizerProfile":
+        tokens = tokenizer.tokenize("a b")
+        if len(tokens) != 2 or not tokens[1].endswith("b") or len(tokens[1]) < 2:
+            raise ValueError(f"cannot detect the space marker of {type(tokenizer).__name__}: 'a b' -> {tokens}")
+        enc = tokenizer("q", " word", return_offsets_mapping=True)
+        first = next(o for o, sid in zip(enc["offset_mapping"], enc.sequence_ids()) if sid == 1)
+        return cls(space_marker=tokens[1][:-1], offsets_include_space=first[0] == 0)
+
+
 class SpanCodec:
     """Tokenizer wrapper holding the notebook's config (max_len, split_punct, fix_mojibake)."""
 
@@ -34,15 +60,18 @@ class SpanCodec:
         self.max_len = max_len
         self.split_punct = split_punct
         self.fix_moji = fix_moji
+        self.profile = TokenizerProfile.detect(tokenizer)
+        marker = self.profile.space_marker
         # (plain id, space-prefixed id) for each punctuation character
-        self.punct_ids = {c: (tokenizer.convert_tokens_to_ids(c), tokenizer.convert_tokens_to_ids("Ġ" + c))
+        self.punct_ids = {c: (tokenizer.convert_tokens_to_ids(c), tokenizer.convert_tokens_to_ids(marker + c))
                           for c in ".?!"}
 
     def _split_punct_token(self, token_id, token_str, a, b):
-        run, n = token_str.lstrip("Ġ"), b - a
+        marker = self.profile.space_marker
+        run, n = token_str.lstrip(marker), b - a
         if n >= 2 and len(run) == n and run[0] in self.punct_ids and run == run[0] * n:
             plain, spaced = self.punct_ids[run[0]]
-            first = spaced if token_str.startswith("Ġ") else plain
+            first = spaced if token_str.startswith(marker) else plain
             return [first] + [plain] * (n - 1), [(a + k, a + k + 1) for k in range(n)]
         return [token_id], [(a, b)]
 
@@ -54,6 +83,9 @@ class SpanCodec:
         tokens = self.tok.convert_ids_to_tokens(enc["input_ids"])
         ids, offsets = [], []
         for tid, t, (a, b), sid in zip(enc["input_ids"], tokens, enc["offset_mapping"], enc.sequence_ids()):
+            if sid == 1 and self.profile.offsets_include_space:  # point at the word, not the space before it
+                while a < b and model_context[a].isspace():
+                    a += 1
             if sid != 1 or b <= a:
                 ids.append(tid); offsets.append((0, 0)); continue
             new_ids, new_offs = self._split_punct_token(tid, t, a, b) if self.split_punct else ([tid], [(a, b)])

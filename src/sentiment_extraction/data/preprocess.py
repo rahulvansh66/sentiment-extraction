@@ -120,6 +120,30 @@ def check_encodings(codec: SpanCodec, train: pd.DataFrame, infer: pd.DataFrame) 
     return {"exact_token_recovery": exact / len(train)}
 
 
+def codec_for_tokenizer(tokenizer, tokenizer_name: str, meta: dict, labelled: pd.DataFrame, infer: pd.DataFrame,
+                        max_len_multiple: int, min_token_recovery: float) -> tuple[SpanCodec, dict]:
+    """Codec + effective meta for training/inference with `tokenizer` on data preprocessed for meta["model_name"].
+
+    Same tokenizer as preprocessing: meta is used unchanged (the RoBERTa path). Otherwise max_len and span recovery
+    depend on the tokenizer, so they are re-measured on every split exactly like `preprocess` does (deterministic),
+    every gold span must map to tokens, and exact recovery must reach `min_token_recovery`. Folds and holdout are
+    tokenizer-independent and are reused as-is."""
+    flags = (meta["split_punct"], meta["fix_mojibake"])
+    if tokenizer_name == meta["model_name"]:
+        return SpanCodec(tokenizer, meta["max_len"], *flags), meta
+    probe = SpanCodec(tokenizer, 10**6, *flags)
+    max_len = choose_max_len(probe, labelled, infer, multiple=max_len_multiple)
+    codec = SpanCodec(tokenizer, max_len, *flags)
+    recovery = check_encodings(codec, labelled, infer)["exact_token_recovery"]
+    if recovery < min_token_recovery:
+        raise ValueError(f"{tokenizer_name}: exact span recovery {recovery:.4f} < train.min_token_recovery "
+                         f"{min_token_recovery} (preprocessed with {meta['model_name']}: "
+                         f"{meta['stats'].get('exact_token_recovery')})")
+    effective = {**meta, "model_name": tokenizer_name, "max_len": max_len, "preprocessed_with": meta["model_name"],
+                 "stats": {**meta["stats"], "exact_token_recovery": recovery}}
+    return codec, effective
+
+
 def preprocess(train_raw: pd.DataFrame, infer_raw: pd.DataFrame, settings: PreprocessSettings, tokenizer=None):
     """Pure transform. Returns (train_folds, test, inference, meta)."""
     if tokenizer is None:

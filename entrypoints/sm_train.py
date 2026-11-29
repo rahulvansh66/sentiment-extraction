@@ -57,6 +57,7 @@ def main():
         log_fn=logger,
         max_train_samples=args.max_train_samples,
         max_val_samples=args.max_val_samples,
+        max_len_multiple=cfg.preprocess.max_len_multiple,
     )
     with open(os.path.join(output_dir, "package_versions.json"), "w") as f:
         json.dump(versions, f, indent=2)

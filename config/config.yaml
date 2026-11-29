@@ -43,6 +43,7 @@ train:
   seed: 42
   save_model: true
   train_eval_samples: 5000 # fixed sample of the training folds scored at every eval (train_*); 0 = off
+  min_token_recovery: 0.9  # model tokenizer != preprocess tokenizer: min exact gold-span recovery (roberta 0.950)
 
 predict:                   # separate stage: chosen model (default reports/train/run.json) -> submission.csv
   instance_type: ml.m5.xlarge   # CPU SageMaker Processing job; no GPU quota, never blocks training

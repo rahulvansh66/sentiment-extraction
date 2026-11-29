@@ -240,7 +240,8 @@ def training_job_spec(cfg: Config, infra: Infra, name: str, code_uri: str, data_
         "CheckpointConfig": {"S3Uri": f"s3://{infra.bucket}/checkpoints/{name}", "LocalPath": "/opt/ml/checkpoints"},
         "Environment": {"MLFLOW_RUN_ID": mlflow_run_id, "MLFLOW_SECRET_ARN": infra.secret_arn,
                         "SE_REGION": cfg.project.region},
-        "Tags": tags(cfg, {"GitSha": git_sha, "MlflowRunId": mlflow_run_id, "Stage": "train"}),
+        "Tags": tags(cfg, {"GitSha": git_sha, "MlflowRunId": mlflow_run_id, "Stage": "train",
+                           **({"Experiment": cfg.experiment} if cfg.experiment else {})}),
     }
 
 
