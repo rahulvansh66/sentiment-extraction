@@ -19,11 +19,7 @@ BASE = "/opt/ml/processing"
 
 def main():
     cfg = load_config(os.path.join(BASE, "input", "config", "config.resolved.yaml"))
-    settings = PreprocessSettings(
-        tokenizer_name=cfg.preprocess.tokenizer_name, n_folds=cfg.data.n_folds, seed=cfg.data.seed,
-        split_punct=cfg.preprocess.split_punct, fix_mojibake=cfg.preprocess.fix_mojibake,
-        max_len_multiple=cfg.preprocess.max_len_multiple,
-    )
+    settings = PreprocessSettings.from_config(cfg)
     versions = {p: md.version(p) for p in ("transformers", "tokenizers", "pandas", "scikit-learn")}
     print("package_versions:", json.dumps(versions), flush=True)  # lands in the job's CloudWatch log
     run(os.path.join(BASE, "input", "raw"), os.path.join(BASE, "output"),

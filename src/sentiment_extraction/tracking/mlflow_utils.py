@@ -106,6 +106,59 @@ def set_tags(run_id: str, tags: dict) -> None:
         client.set_tag(run_id, k, str(v))
 
 
+def log_metrics(run_id: str, metrics: dict, step: int = 0) -> None:
+    """Log numeric values as metrics (sortable and plottable across runs in the MLflow UI, unlike tags)."""
+    import time
+
+    from mlflow.entities import Metric
+    from mlflow.tracking import MlflowClient
+
+    ts = int(time.time() * 1000)
+    items = [Metric(k, float(v), ts, step) for k, v in metrics.items() if isinstance(v, (int, float))
+             and not isinstance(v, bool)]
+    if items:
+        MlflowClient().log_batch(run_id, metrics=items)
+
+
+def dataset_inputs(datasets: dict[str, tuple[str, str]], context: str = "training") -> list:
+    """{name: (dvc_md5, source_uri)} -> MLflow DatasetInputs. Shown in the run's Datasets panel; the digest is the
+    DVC md5, so two runs trained on identical data show the same digest."""
+    from mlflow.entities import Dataset, DatasetInput, InputTag
+
+    return [DatasetInput(Dataset(name=name, digest=md5[:36], source_type="s3", source=json.dumps({"uri": uri})),
+                         tags=[InputTag("mlflow.data.context", context)])
+            for name, (md5, uri) in datasets.items()]
+
+
+def log_datasets(run_id: str, datasets: dict[str, tuple[str, str]], context: str = "training") -> None:
+    """context: "training" (what a model was fit on), "source" (raw input), "output" (what a run produced)."""
+    from mlflow.tracking import MlflowClient
+
+    MlflowClient().log_inputs(run_id, datasets=dataset_inputs(datasets, context))
+
+
+def log_text(run_id: str, text: str, artifact_file: str) -> None:
+    from mlflow.tracking import MlflowClient
+
+    MlflowClient().log_text(run_id, text, artifact_file)
+
+
+def register_model_version(name: str, source: str, run_id: str, tags: dict) -> str:
+    """Create a version of registered model `name` whose source is the model artifact (S3 URI) and whose run is the
+    training run, so registry -> run -> commit/data/params is one click each way. Returns the version number."""
+    from mlflow.exceptions import MlflowException
+    from mlflow.tracking import MlflowClient
+
+    client = MlflowClient()
+    try:
+        client.create_registered_model(name, description="RoBERTa-base + QA head for tweet sentiment span extraction")
+    except MlflowException as ex:
+        if "RESOURCE_ALREADY_EXISTS" not in str(ex) and "already exists" not in str(ex).lower():
+            raise
+    mv = client.create_model_version(name, source, run_id=run_id, tags={k: str(v) for k, v in tags.items()})
+    return str(mv.version)
+
+
 def finish_run(run_id: str, status: str) -> None:
     """status: FINISHED | FAILED | KILLED."""
     from mlflow.tracking import MlflowClient

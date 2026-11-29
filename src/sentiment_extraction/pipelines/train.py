@@ -24,6 +24,7 @@ from sentiment_extraction.tracking import lineage as lin
 from sentiment_extraction.tracking import mlflow_utils as mu
 
 SMOKE = {"max_train_samples": 2000, "max_val_samples": 1000}
+REGISTERED_MODEL = "sentiment-extraction-roberta-qa"
 
 
 def main(argv=None):
@@ -42,9 +43,10 @@ def main(argv=None):
     info = lin.git_info()
     if cfg.tracking.require_clean_git:
         lin.assert_reproducible(info)
-    data_md5 = lin.dvc_out_md5(cfg.data.processed_dir)
-    if not data_md5:
-        raise SystemExit(f"{cfg.data.processed_dir} has no DVC hash; run `dvc repro preprocess` first")
+    # files on disk must match dvc.lock, otherwise the job would be recorded against the wrong dataset version
+    data_md5 = lin.verified_data_md5(cfg.data.processed_dir)
+    raw_md5 = lin.verified_data_md5(cfg.data.raw_dir)
+    upstream = lin.upstream_preprocess_run(data_md5)
 
     session = boto3.Session(region_name=cfg.project.region)
     infra = load_infra(cfg, session)
@@ -54,7 +56,7 @@ def main(argv=None):
     kind = f"{'smoke' if a.smoke else 'train'}-f{'all' if cfg.train.fold == -1 else cfg.train.fold}"
     name = smu.job_name(kind, info["git_sha"])
     data_uri = smu.upload_dir_once(s3, REPO_ROOT / cfg.data.processed_dir, infra.bucket, f"data/processed/{data_md5}")
-    code_uri = smu.put_bytes(s3, infra.bucket, f"code/{info['git_sha']}/sourcedir.tar.gz", smu.package_source())
+    code_uri, code_sha = smu.upload_code_once(s3, infra.bucket, info["git_sha"])
     resolved = yaml.safe_dump(cfg.to_dict(), sort_keys=False)
     smu.put_bytes(s3, infra.bucket, f"runs/{name}/config.resolved.yaml", resolved.encode())
     config_uri = f"s3://{infra.bucket}/runs/{name}/"
@@ -63,15 +65,31 @@ def main(argv=None):
     lineage_tags = {
         "stage": "smoke" if a.smoke else "train", "sagemaker_job_name": name,
         "sagemaker_console": smu.console_url(cfg.project.region, "training", name),
-        "data_md5": data_md5, "data_uri": data_uri, "code_uri": code_uri, "config_uri": config_uri,
+        "data_md5": data_md5, "data_uri": data_uri, "raw_md5": raw_md5,
+        "code_uri": code_uri, "code_sha256": code_sha, "config_uri": config_uri,
         "config_hash": lin.config_hash(cfg.to_dict()), "image": image, "image_digest": smu.image_digest(session, image),
         "instance_type": cfg.sagemaker.instance_type, "spot": cfg.sagemaker.use_spot,
+        "upstream_preprocess_run_id": upstream.get("mlflow_run_id", ""),
+        "upstream_preprocess_job": upstream.get("job_name", ""),
         "mlflow.source.git.commit": info["git_sha"], **info,
     }
     run_id = mu.create_run(cfg.tracking.mlflow_experiment, name,
                            params={**cfg.to_dict(), **({"smoke": SMOKE} if a.smoke else {})},
                            tags=lineage_tags, artifacts={"config.resolved.yaml": resolved})
     print(f"mlflow run {run_id}", flush=True)
+
+    # The model lineage record: shipped to the job (config channel), copied into model.tar.gz by sm_train.py and
+    # logged to MLflow. The job appends its runtime environment (GPU, CUDA, full pip freeze).
+    lineage = build_lineage(cfg, info, name, run_id, lineage_tags, upstream, SMOKE if a.smoke else None)
+    lineage_json = json.dumps(lineage, indent=2)
+    smu.put_bytes(s3, infra.bucket, f"runs/{name}/lineage.json", lineage_json.encode())
+    mu.log_text(run_id, lineage_json, "lineage/launch.json")
+    try:  # Datasets panel; DVC + tags above remain the source of truth
+        mu.log_datasets(run_id, {"processed": (data_md5, data_uri)}, context="training")
+        raw_source = lin.raw_provenance(cfg.data.raw_dir).get("source", cfg.data.raw_dir)
+        mu.log_datasets(run_id, {"raw": (raw_md5, raw_source)}, context="source")
+    except Exception as ex:
+        print(f"WARNING: mlflow dataset logging skipped: {ex}", flush=True)
 
     spec = smu.training_job_spec(cfg, infra, name, code_uri, data_uri, config_uri, run_id, info["git_sha"],
                                  SMOKE if a.smoke else None)
@@ -83,6 +101,47 @@ def main(argv=None):
     print(f"training job {name}\n{lineage_tags['sagemaker_console']}", flush=True)
 
     finalize(sm, s3, infra.bucket, name, run_id, info["git_sha"], data_md5, report_dir)
+
+
+def build_lineage(cfg, info: dict, name: str, run_id: str, tags: dict, upstream: dict, smoke: dict | None) -> dict:
+    """Everything needed to reproduce or audit the model this job will produce (pure; unit-tested)."""
+    return {
+        "schema": 1,
+        "model": {"name": cfg.model.name, "task": "span extraction (AutoModelForQuestionAnswering)",
+                  "fold": cfg.train.fold},
+        "run": {"mlflow_run_id": run_id, "mlflow_experiment": cfg.tracking.mlflow_experiment,
+                "sagemaker_job_name": name, "stage": tags["stage"]},
+        "code": {**{k: info[k] for k in ("git_sha", "git_branch", "git_remote", "git_dirty")},
+                 "code_uri": tags["code_uri"], "code_sha256": tags["code_sha256"], "config_hash": tags["config_hash"]},
+        "data": {"processed_md5": tags["data_md5"], "processed_uri": tags["data_uri"], "raw_md5": tags["raw_md5"],
+                 "raw_provenance": lin.raw_provenance(cfg.data.raw_dir), "upstream_preprocess": upstream},
+        "hyperparameters": {**cfg.to_dict()["train"], **({"smoke": smoke} if smoke else {})},
+        "environment": {"image": tags["image"], "image_digest": tags["image_digest"],
+                        "instance_type": tags["instance_type"], "spot": tags["spot"],
+                        "requirements": (REPO_ROOT / "requirements" / "sagemaker.txt").read_text(encoding="utf-8")},
+    }
+
+
+def register_model(run_id: str, model_uri: str, metrics: dict, tags: dict) -> str:
+    """Register model.tar.gz as a new version in the MLflow Model Registry (source = the S3 object, linked to the
+    run). Returns the version number, or "" if registration is not possible (never fatal)."""
+    try:
+        version = mu.register_model_version(REGISTERED_MODEL, model_uri, run_id, {
+            **tags, **{k: metrics[k] for k in ("best_val_jaccard", "test_jaccard") if k in metrics}})
+        print(f"registered model {REGISTERED_MODEL} v{version}", flush=True)
+        return version
+    except Exception as ex:
+        print(f"WARNING: model registration skipped: {ex}", flush=True)
+        return ""
+
+
+def model_identity(s3, bucket: str, model_uri: str) -> dict:
+    """Pin the exact model object. The bucket is versioned, so (uri, VersionId) stays valid even if the key is
+    ever overwritten; the ETag detects a modified copy."""
+    key = model_uri.split(f"s3://{bucket}/", 1)[1]
+    head = s3.head_object(Bucket=bucket, Key=key)
+    return {"model_s3_version_id": head.get("VersionId", ""), "model_etag": head["ETag"].strip('"'),
+            "model_bytes": head["ContentLength"]}
 
 
 def finalize(sm, s3, bucket: str, name: str, run_id: str, git_sha: str, data_md5: str, report_dir) -> dict:
@@ -99,6 +158,11 @@ def finalize(sm, s3, bucket: str, name: str, run_id: str, git_sha: str, data_md5
     if status != "Completed":
         final["failure_reason"] = d.get("FailureReason", "")
     mu.set_tags(run_id, final)
+    # also as metrics, so cost/time can be sorted and compared across runs
+    mu.log_metrics(run_id, {"job_training_seconds": train_s, "job_billable_seconds": bill_s,
+                            "job_spot_savings_pct": final["spot_savings_pct"],
+                            "job_spot_interruptions": sum(1 for t in d.get("SecondaryStatusTransitions", [])
+                                                          if t.get("Status") == "Interrupted")})
     mu.finish_run(run_id, "FINISHED" if status == "Completed" else "FAILED")
     if status != "Completed":
         raise SystemExit(f"training job {status}: {d.get('FailureReason', '')}")
@@ -109,10 +173,21 @@ def finalize(sm, s3, bucket: str, name: str, run_id: str, git_sha: str, data_md5
         metrics = json.load(tar.extractfile("metrics.json"))
     report_dir.mkdir(parents=True, exist_ok=True)
     (report_dir / "metrics.json").write_text(json.dumps(metrics, indent=2) + "\n", encoding="utf-8")
+    identity = {}
+    if final["model_uri"]:
+        identity = model_identity(s3, bucket, final["model_uri"])
+        if report_dir.name == "train":  # smoke runs are never registered
+            version = register_model(run_id, final["model_uri"], metrics,
+                                     {"git_sha": git_sha, "data_md5": data_md5, **identity})
+            if version:
+                identity["registered_model"] = f"{REGISTERED_MODEL}/{version}"
+        mu.set_tags(run_id, identity)
     run_info = {"mlflow_run_id": run_id, "sagemaker_job_name": name, "git_sha": git_sha,
-                "data_md5": data_md5, **final}
+                "data_md5": data_md5, **final, **identity}
     (report_dir / "run.json").write_text(json.dumps(run_info, indent=2) + "\n", encoding="utf-8")
-    print(json.dumps({"best_val_jaccard": metrics["best_val_jaccard"], **run_info}, indent=2), flush=True)
+    headline = {k: metrics[k] for k in ("best_val_jaccard", "best_train_jaccard", "overfit_gap_jaccard",
+                                         "test_jaccard", "test_ensemble_jaccard") if k in metrics}
+    print(json.dumps({**headline, **run_info}, indent=2), flush=True)
     return run_info
 
 

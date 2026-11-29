@@ -75,16 +75,50 @@ re-triggers preprocessing or retraining.
 Local runs still print to the console; the same output is also streamed to CloudWatch. The log location is recorded
 in `reports/<stage>/run.json` and on the MLflow run.
 
-## Reproducibility
+## Metrics (MLflow, SageMaker, `reports/train/metrics.json`)
 
-Each run records:
-- the **git commit** (the pipeline refuses uncommitted or unpushed code)
-- the **DVC md5** of its data (data is uploaded to `s3://…/data/<stage>/<md5>/`, which never changes)
-- the **resolved config** (`s3://…/runs/<job>/config.resolved.yaml`)
-- the **image digest** and the pinned package versions
+Three labelled splits are scored with the same decoding (joint start/end search + neutral → full tweet):
 
-These are written to the MLflow run on DagsHub, to `reports/<stage>/run.json`, and to SageMaker job tags (`GitSha`,
-`MlflowRunId`). SageMaker jobs read MLflow credentials from Secrets Manager at runtime; none are stored in the job
-definition.
+| Split | Rows | When | Used for |
+| --- | --- | --- | --- |
+| `val_*` | the held-out fold | every eval | choosing the checkpoint, AMT (`best_val_jaccard`) |
+| `train_*` | fixed `train.train_eval_samples` (5,000) sample of the training folds | every eval | overfitting gap |
+| `test_*` | `data/processed/test.csv` holdout (10%) | once per fold, with the chosen checkpoint | the honest final number |
 
-To rerun a result: `git checkout <sha> && dvc pull && dvc repro`.
+Each split reports `*_jaccard` (the competition metric), `*_jaccard_{pos,neg,neu}`, `*_jaccard_posneg`, `*_exact`
+and `*_loss`. The training-sample loss is `train_eval_loss`, because `train_loss` is the running optimisation loss.
+`*_jaccard_posneg` is the number to watch: neutral is answered by a rule and scores ~0.97 whatever the model does.
+
+| Group | Names |
+| --- | --- |
+| Per eval (MLflow key `fold<k>.<name>`, step = optimizer step) | the split metrics above, `train_loss`, `lr`, `grad_norm`, `samples_per_s`, `gpu_mem_gb`, `loss_scale` (fp16) |
+| Per epoch | `epoch_time_s` |
+| Run summary (top-level MLflow keys) | `best_val_*`, `best_train_jaccard`, `overfit_gap_jaccard`, `test_*`, `best_epoch`, and `test_ensemble_*` (fold-averaged logits) when training several folds |
+| Job (added by the launcher) | `job_training_seconds`, `job_billable_seconds`, `job_spot_savings_pct`, `job_spot_interruptions` |
+
+Each run also logs its input data as an MLflow dataset whose digest is the DVC md5. The artifacts are
+`oof_fold<k>.csv`, `test_preds_fold<k>.csv` and logits `.npz` files, for error analysis and ensembling.
+
+## Lineage and reproducibility
+
+Full write-up: [docs/ref/ml-lineage.md](docs/ref/ml-lineage.md).
+
+| Layer | What is recorded | Where |
+| --- | --- | --- |
+| **Data** | Raw source (Kaggle competition URL, licence, retrieval date, per-file md5) | `data/raw.dvc` (`desc`/`meta`) |
+| | Raw and processed **DVC md5**. Each launcher checks that the files on disk match the lock before running, so a job is never recorded against the wrong dataset version | `dvc.lock`, MLflow tags and Datasets panel |
+| | Each preprocessing step (clean, char spans, holdout, folds, tokenizer checks) and its stats | `src/…/data/preprocess.py`, `data/processed/meta.json` |
+| | The hash of the data each preprocess run **produced** (`output_md5`, per-file md5s). A training run is linked to the preprocess run that made its data (`upstream_preprocess_run_id`) | `reports/preprocess/run.json`, MLflow |
+| **Code** | Git commit, branch and remote. Runs refuse uncommitted or unpushed `src/`, `config/`, `entrypoints/`, `requirements/`, `dvc.yaml`, `pyproject.toml`, `uv.lock` | MLflow tags, SageMaker tag `GitSha`, `run.json` |
+| | The exact code shipped to the job: deterministic `sourcedir.tar.gz` (same commit → same bytes on any OS), uploaded once per commit and never overwritten, with its `code_sha256` | `s3://…/code/<sha>/`, MLflow tag `code_sha256` |
+| | Resolved config and its hash | `s3://…/runs/<job>/config.resolved.yaml`, MLflow artifact |
+| **Model** | `lineage.json` **inside `model.tar.gz`**: commit, code sha256, processed and raw md5, upstream preprocess run, hyperparameters, image and digest, GPU/CUDA/torch runtime, metrics | model artifact, `output.tar.gz`, MLflow `outputs/` |
+| | Full `pip freeze` (`requirements.lock.txt`), including transitive dependencies, next to the weights | model artifact, MLflow |
+| | The exact model object: S3 `VersionId` and ETag (the bucket is versioned) | MLflow tags, `reports/train/run.json` |
+| | MLflow Model Registry version `sentiment-extraction-roberta-qa/<n>`, sourced from the S3 model and linked to its run | DagsHub MLflow registry |
+
+SageMaker jobs read MLflow credentials from Secrets Manager at runtime; none are stored in the job definition or
+in any lineage record (tested).
+
+To rerun a result: `git checkout <sha> && dvc pull && dvc repro`. To audit a model you were handed, open the
+`lineage.json` inside its `model.tar.gz`.

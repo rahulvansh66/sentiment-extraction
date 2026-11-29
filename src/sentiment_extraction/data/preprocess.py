@@ -1,7 +1,9 @@
 """Raw Kaggle CSVs -> training-ready data (port of experiments/preprocessing.ipynb §2-§9).
 
 Outputs in `out_dir`:
-    train_folds.csv  textID, text, sentiment, selected_text, start_char, end_char, kfold
+    train_folds.csv  textID, text, sentiment, selected_text, start_char, end_char, kfold   (train + validation)
+    test.csv         textID, text, sentiment, selected_text, start_char, end_char   (labelled holdout,
+                     stratified by sentiment, split off BEFORE the folds; scored once per run, never for selection)
     inference.csv    textID, text, sentiment   (unlabelled set; predictions only)
     meta.json        settings training must reuse (max_len, tokenizer flags) + data stats. Deterministic: run
                      lineage lives in reports/preprocess/run.json, MLflow and CloudWatch, so identical data keeps
@@ -19,12 +21,13 @@ import os
 from dataclasses import dataclass
 
 import pandas as pd
-from sklearn.model_selection import StratifiedKFold
+from sklearn.model_selection import StratifiedKFold, train_test_split
 
 from sentiment_extraction.data.span_codec import MOJIBAKE, CTX_SHIFT, SpanCodec, span_from_tokens
 
 SENTIMENTS = {"positive", "neutral", "negative"}
 TRAIN_COLS = ["textID", "text", "sentiment", "selected_text", "start_char", "end_char", "kfold"]
+TEST_COLS = ["textID", "text", "sentiment", "selected_text", "start_char", "end_char"]
 INFER_COLS = ["textID", "text", "sentiment"]
 
 
@@ -36,6 +39,14 @@ class PreprocessSettings:
     split_punct: bool = True
     fix_mojibake: bool = True
     max_len_multiple: int = 32
+    test_size: float = 0.1   # 0 = no holdout (reproduces the notebook's outputs exactly)
+
+    @classmethod
+    def from_config(cls, cfg) -> "PreprocessSettings":
+        """The one place config/config.yaml is mapped to preprocessing settings (local, SageMaker, tests)."""
+        return cls(tokenizer_name=cfg.preprocess.tokenizer_name, n_folds=cfg.data.n_folds, seed=cfg.data.seed,
+                   split_punct=cfg.preprocess.split_punct, fix_mojibake=cfg.preprocess.fix_mojibake,
+                   max_len_multiple=cfg.preprocess.max_len_multiple, test_size=cfg.data.test_size)
 
 
 def clean(train_raw: pd.DataFrame, infer_raw: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -61,6 +72,18 @@ def add_char_spans(train: pd.DataFrame) -> pd.DataFrame:
     return train
 
 
+def split_holdout(train: pd.DataFrame, test_size: float, seed: int) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Stratified (by sentiment) labelled holdout, split off before the CV folds so it never influences
+    training, model selection or tuning. Deterministic for a given seed. Row order is preserved in both parts."""
+    if test_size == 0:
+        return train.reset_index(drop=True), train.iloc[0:0].copy()
+    if not 0 < test_size < 0.5:
+        raise ValueError(f"test_size must be in [0, 0.5), got {test_size}")
+    rest, test = train_test_split(train, test_size=test_size, stratify=train["sentiment"], random_state=seed,
+                                  shuffle=True)
+    return rest.sort_index().reset_index(drop=True), test.sort_index().reset_index(drop=True)
+
+
 def add_folds(train: pd.DataFrame, n_folds: int, seed: int) -> pd.DataFrame:
     """§4: stratified by sentiment."""
     skf = StratifiedKFold(n_splits=n_folds, shuffle=True, random_state=seed)
@@ -79,7 +102,8 @@ def choose_max_len(codec: SpanCodec, *dfs: pd.DataFrame, multiple: int) -> int:
 
 
 def check_encodings(codec: SpanCodec, train: pd.DataFrame, infer: pd.DataFrame) -> dict:
-    """§6-§7: every row encodes within max_len and every gold span maps to real context tokens."""
+    """§6-§7: every row encodes within max_len and every gold span maps to real context tokens.
+    `train` is every labelled row (folds + holdout)."""
     exact = 0
     for s, t, a, b, sel in zip(train["sentiment"], train["text"], train["start_char"], train["end_char"],
                                train["selected_text"]):
@@ -97,24 +121,28 @@ def check_encodings(codec: SpanCodec, train: pd.DataFrame, infer: pd.DataFrame) 
 
 
 def preprocess(train_raw: pd.DataFrame, infer_raw: pd.DataFrame, settings: PreprocessSettings, tokenizer=None):
-    """Pure transform. Returns (train_folds, inference, meta)."""
+    """Pure transform. Returns (train_folds, test, inference, meta)."""
     if tokenizer is None:
         from transformers import AutoTokenizer
         tokenizer = AutoTokenizer.from_pretrained(settings.tokenizer_name)
 
-    train, infer = clean(train_raw, infer_raw)
-    n_dropped = len(train_raw) - len(train)
-    train = add_folds(add_char_spans(train), settings.n_folds, settings.seed)
+    labelled, infer = clean(train_raw, infer_raw)
+    n_dropped = len(train_raw) - len(labelled)
+    labelled = add_char_spans(labelled)
+    train, test = split_holdout(labelled, settings.test_size, settings.seed)
+    train = add_folds(train, settings.n_folds, settings.seed)
 
+    # max_len covers every split, so no row anywhere is truncated
     probe = SpanCodec(tokenizer, max_len=10**6, split_punct=settings.split_punct, fix_moji=settings.fix_mojibake)
-    max_len = choose_max_len(probe, train, infer, multiple=settings.max_len_multiple)
+    max_len = choose_max_len(probe, labelled, infer, multiple=settings.max_len_multiple)
     codec = SpanCodec(tokenizer, max_len, settings.split_punct, settings.fix_mojibake)
-    checks = check_encodings(codec, train, infer)
+    checks = check_encodings(codec, labelled, infer)
 
     meta = {
         "model_name": settings.tokenizer_name,
         "n_folds": settings.n_folds,
         "seed": settings.seed,
+        "test_size": settings.test_size,
         "max_len": max_len,
         "split_punct": settings.split_punct,
         "fix_mojibake": settings.fix_mojibake,
@@ -123,31 +151,45 @@ def preprocess(train_raw: pd.DataFrame, infer_raw: pd.DataFrame, settings: Prepr
         "question": "sentiment",
         "mojibake": MOJIBAKE,
         "stats": {
-            "train_rows": len(train), "inference_rows": len(infer), "dropped_train_rows": n_dropped,
+            "train_rows": len(train), "test_rows": len(test), "inference_rows": len(infer),
+            "dropped_train_rows": n_dropped,
             "fold_sizes": train["kfold"].value_counts().sort_index().tolist(),
+            "sentiment_mix": {
+                split: {k: round(float(v), 4) for k, v in df["sentiment"].value_counts(normalize=True).sort_index().items()}
+                for split, df in (("train", train), ("test", test)) if len(df)
+            },
             **checks,
         },
     }
-    return train[TRAIN_COLS], infer[INFER_COLS], meta
+    return train[TRAIN_COLS], test[TEST_COLS], infer[INFER_COLS], meta
 
 
 def run(raw_dir: str, out_dir: str, train_file: str, inference_file: str, settings: PreprocessSettings) -> dict:
     """IO wrapper: read raw CSVs, transform, write outputs, verify the written files round-trip."""
     train_raw = pd.read_csv(os.path.join(raw_dir, train_file))      # same parsing as the notebook (§1)
     infer_raw = pd.read_csv(os.path.join(raw_dir, inference_file))
-    train, infer, meta = preprocess(train_raw, infer_raw, settings)
+    train, test, infer, meta = preprocess(train_raw, infer_raw, settings)
 
     os.makedirs(out_dir, exist_ok=True)
     # explicit "\n" so the files are byte-identical whether written on Windows or in the Linux container
     train.to_csv(os.path.join(out_dir, "train_folds.csv"), index=False, lineterminator="\n")
+    test_path = os.path.join(out_dir, "test.csv")
+    if len(test):
+        test.to_csv(test_path, index=False, lineterminator="\n")
+    elif os.path.exists(test_path):  # a stale holdout from an earlier run must not survive test_size=0
+        os.remove(test_path)
     infer.to_csv(os.path.join(out_dir, "inference.csv"), index=False, lineterminator="\n")
     with open(os.path.join(out_dir, "meta.json"), "w", encoding="utf-8") as f:
         json.dump(meta, f, indent=2)
 
-    chk = pd.read_csv(os.path.join(out_dir, "train_folds.csv"), keep_default_na=False)
-    assert len(chk) == len(train)
-    assert all(t[s:e] == sel for t, s, e, sel in zip(chk["text"], chk["start_char"], chk["end_char"],
-                                                       chk["selected_text"]))
+    for name, df in (("train_folds.csv", train), ("test.csv", test)):
+        if not len(df):
+            continue
+        chk = pd.read_csv(os.path.join(out_dir, name), keep_default_na=False)
+        assert len(chk) == len(df)
+        assert all(t[s:e] == sel for t, s, e, sel in zip(chk["text"], chk["start_char"], chk["end_char"],
+                                                           chk["selected_text"]))
+    assert not set(train["textID"]) & set(test["textID"]), "holdout leaks into train_folds"
     print(json.dumps({k: v for k, v in meta.items() if k != "mojibake"}, indent=2), flush=True)
     return meta
 

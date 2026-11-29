@@ -4,3 +4,12 @@ outs:
   nfiles: 2
   hash: md5
   path: raw
+  desc: Kaggle "Tweet Sentiment Extraction" competition data, unmodified
+  meta:
+    source: https://www.kaggle.com/competitions/tweet-sentiment-extraction/data
+    source_archive: tweet-sentiment-extraction.zip (Kaggle competition download)
+    license: Kaggle competition rules (see the competition's Rules tab)
+    retrieved: '2026-11-28'
+    files:
+      train.csv: Kaggle train.csv, labelled (md5 aa8a4b0f80d7185983bcf1cd2c95aa3e)
+      inference.csv: Kaggle test.csv renamed, unlabelled (md5 fbf0a1f6ddd2a5e452bf63f08695f614)

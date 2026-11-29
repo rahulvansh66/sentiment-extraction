@@ -27,11 +27,18 @@ from sentiment_extraction.tracking.cloudwatch import cloudwatch_tee
 
 
 def _common_lineage(cfg, info: dict, runner: str, name: str) -> dict:
-    raw_md5 = lin.dvc_out_md5(cfg.data.raw_dir)
-    if not raw_md5:
-        raise SystemExit(f"{cfg.data.raw_dir} is not DVC-tracked")
-    return {"runner": runner, "job_name": name, "raw_md5": raw_md5, "config_hash": lin.config_hash(cfg.to_dict()),
+    raw_md5 = lin.verified_data_md5(cfg.data.raw_dir)  # files on disk must match raw.dvc
+    return {"runner": runner, "job_name": name, "raw_md5": raw_md5,
+            "raw_provenance": lin.raw_provenance(cfg.data.raw_dir),
+            "config_hash": lin.config_hash(cfg.to_dict()),
             **{k: info[k] for k in ("git_sha", "git_branch", "git_remote", "git_dirty")}}
+
+
+def _record_outputs(lineage: dict, out_dir) -> None:
+    """Hash of the data this run produced (DVC-compatible: equals dvc.lock after `dvc repro`), plus per-file md5s.
+    This is what lets a training run's data_md5 be traced back to this preprocessing run."""
+    lineage["output_md5"] = lin.dvc_dir_md5(out_dir)
+    lineage["output_files"] = {e["relpath"]: e["md5"] for e in lin.dvc_dir_entries(out_dir)}
 
 
 def run_local(cfg) -> None:
@@ -44,10 +51,7 @@ def run_local(cfg) -> None:
     lineage = _common_lineage(cfg, info, "local", name)
     lineage["package_versions"] = {p: md.version(p) for p in ("transformers", "tokenizers", "pandas", "scikit-learn")}
 
-    settings = PreprocessSettings(tokenizer_name=cfg.preprocess.tokenizer_name, n_folds=cfg.data.n_folds,
-                                  seed=cfg.data.seed, split_punct=cfg.preprocess.split_punct,
-                                  fix_mojibake=cfg.preprocess.fix_mojibake,
-                                  max_len_multiple=cfg.preprocess.max_len_multiple)
+    settings = PreprocessSettings.from_config(cfg)
     out_dir = REPO_ROOT / cfg.data.processed_dir
     with cloudwatch_tee(cfg.tracking.cloudwatch_log_group, name, cfg.project.region) as log_url:
         lineage.update({"cloudwatch_log_group": cfg.tracking.cloudwatch_log_group, "cloudwatch_log_stream": name,
@@ -55,6 +59,7 @@ def run_local(cfg) -> None:
         print(f"run {name} | git {info['git_sha'][:8]} | raw md5 {lineage['raw_md5']}", flush=True)
         shutil.rmtree(out_dir, ignore_errors=True)
         run(str(REPO_ROOT / cfg.data.raw_dir), str(out_dir), cfg.data.train_file, cfg.data.inference_file, settings)
+        _record_outputs(lineage, out_dir)
         lineage["mlflow_run_id"] = _log_mlflow(cfg, name, lineage, out_dir)
         _write_report(lineage)
     if log_url:
@@ -76,11 +81,11 @@ def run_sagemaker(cfg) -> None:
     name = smu.job_name("preprocess", info["git_sha"])
     lineage = _common_lineage(cfg, info, "sagemaker-processing", name)
     raw_uri = smu.upload_dir_once(s3, REPO_ROOT / cfg.data.raw_dir, infra.bucket, f"data/raw/{lineage['raw_md5']}")
-    code_uri = smu.put_bytes(s3, infra.bucket, f"code/{info['git_sha']}/sourcedir.tar.gz", smu.package_source())
+    code_uri, code_sha = smu.upload_code_once(s3, infra.bucket, info["git_sha"])
     smu.put_bytes(s3, infra.bucket, f"runs/{name}/config.resolved.yaml",
                   yaml.safe_dump(cfg.to_dict(), sort_keys=False).encode())
     config_uri = f"s3://{infra.bucket}/runs/{name}/"
-    lineage.update({"raw_uri": raw_uri, "code_uri": code_uri, "image": cfg.image("cpu"),
+    lineage.update({"raw_uri": raw_uri, "code_uri": code_uri, "code_sha256": code_sha, "image": cfg.image("cpu"),
                     "image_digest": smu.image_digest(session, cfg.image("cpu"))})
     smu.put_bytes(s3, infra.bucket, f"runs/{name}/lineage.json", json.dumps(lineage, indent=2).encode())
 
@@ -96,6 +101,7 @@ def run_sagemaker(cfg) -> None:
     files = smu.download_prefix(s3, infra.bucket, f"processing/{name}/output", out_dir)
     print("downloaded:", [f.name for f in files], flush=True)
     lineage.update({"cloudwatch_log_group": "/aws/sagemaker/ProcessingJobs", "cloudwatch_log_stream": f"{name}/*"})
+    _record_outputs(lineage, out_dir)
     lineage["mlflow_run_id"] = _log_mlflow(cfg, name, lineage, out_dir)
     _write_report(lineage)
 
@@ -113,7 +119,12 @@ def _log_mlflow(cfg, name, lineage, out_dir) -> str:
                 **{k: (json.dumps(v) if isinstance(v, dict) else v) for k, v in lineage.items()}}
         rid = mu.create_run(cfg.tracking.mlflow_experiment, name,
                             params={"data": cfg.to_dict()["data"], "preprocess": cfg.to_dict()["preprocess"]},
-                            tags=tags, artifacts={"meta.json": json.dumps(meta, indent=2)})
+                            tags=tags, artifacts={"meta.json": json.dumps(meta, indent=2),
+                                                  "lineage.json": json.dumps(lineage, indent=2)})
+        # Datasets panel: raw in, processed out (digest = DVC md5, so runs on identical data show the same digest)
+        mu.log_datasets(rid, {"raw": (lineage["raw_md5"], lineage["raw_provenance"].get("source", cfg.data.raw_dir))},
+                        context="source")
+        mu.log_datasets(rid, {"processed": (lineage["output_md5"], cfg.data.processed_dir)}, context="output")
         client = MlflowClient()
         for k, v in meta["stats"].items():
             if isinstance(v, (int, float)):

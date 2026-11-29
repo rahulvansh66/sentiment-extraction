@@ -1,16 +1,19 @@
 """SageMaker plumbing shared by the pipeline stages: S3 layout, code packaging, job specs, waiting.
 
 S3 layout (bucket from Terraform):
-    code/<git_sha>/sourcedir.tar.gz          immutable per commit
+    code/<git_sha>/sourcedir.tar.gz          immutable per commit, deterministic bytes (sha256 in metadata)
     data/raw/<dvc_md5>/...                   immutable, content-addressed
     data/processed/<dvc_md5>/...
-    runs/<job_name>/config.resolved.yaml     exact config each job ran with (+ lineage.json for Processing)
+    runs/<job_name>/config.resolved.yaml     exact config each job ran with
+    runs/<job_name>/lineage.json             data/code/env lineage; training copies it into model.tar.gz
     processing/<job_name>/output/            Processing job outputs
     output/<job_name>/                       Training model.tar.gz + output.tar.gz
     checkpoints/<job_name>/                  spot checkpoints (expire after 14 days)
 """
 from __future__ import annotations
 
+import gzip
+import hashlib
 import io
 import json
 import tarfile
@@ -19,32 +22,76 @@ from pathlib import Path
 
 from sentiment_extraction.config import REPO_ROOT, Config, Infra
 
-NUM = r"([0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?)"
-TRAIN_METRICS = [
-    {"Name": "train_loss", "Regex": rf"train_loss={NUM}"},
-    {"Name": "val_loss", "Regex": rf"\bval_loss={NUM}"},
-    {"Name": "val_jaccard", "Regex": rf"\bval_jaccard={NUM}"},
-    {"Name": "val_jaccard_pos", "Regex": rf"val_jaccard_pos={NUM}"},
-    {"Name": "val_jaccard_neg", "Regex": rf"val_jaccard_neg={NUM}"},
-    {"Name": "val_jaccard_neu", "Regex": rf"val_jaccard_neu={NUM}"},
-    {"Name": "epoch", "Regex": rf"\bepoch={NUM}"},
-    {"Name": "best_val_jaccard", "Regex": rf"best_val_jaccard={NUM}"},
+NUM = r"(-?[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?)"  # signed: overfit_gap_jaccard can be negative
+_SPLIT_METRICS = ["jaccard", "jaccard_pos", "jaccard_neg", "jaccard_neu", "jaccard_posneg", "exact"]
+# Every name the trainer prints (SageMaker allows 40). The `\b` anchor stops e.g. `val_jaccard_pos=` from also
+# matching inside `best_val_jaccard_pos=` on the run-level summary line.
+TRAIN_METRIC_NAMES = [
+    "epoch", "train_loss", "lr", "grad_norm", "samples_per_s", "gpu_mem_gb", "epoch_time_s",
+    "val_loss", *[f"val_{m}" for m in _SPLIT_METRICS],
+    "train_eval_loss", *[f"train_{m}" for m in _SPLIT_METRICS],
+    "test_loss", *[f"test_{m}" for m in _SPLIT_METRICS],
+    "test_ensemble_jaccard",
+    "best_val_jaccard",       # AMT objective (last value printed = run-level summary)
+    "best_train_jaccard", "overfit_gap_jaccard",
 ]
+TRAIN_METRICS = [{"Name": n, "Regex": rf"\b{n}={NUM}"} for n in TRAIN_METRIC_NAMES]
 PROC = "/opt/ml/processing"
 
 
 # ---------------------------------------------------------------- packaging & S3
-def package_source() -> bytes:
-    """sourcedir.tar.gz: entrypoints at the root, the package, and requirements.txt (auto-installed by the DLC)."""
-    buf = io.BytesIO()
+def _source_files() -> list[tuple[Path, str]]:
     pkg = REPO_ROOT / "src" / "sentiment_extraction"
-    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-        for f in sorted((REPO_ROOT / "entrypoints").glob("*.py")):
-            tar.add(f, arcname=f.name)
-        for f in sorted(pkg.rglob("*.py")):
-            tar.add(f, arcname=f"sentiment_extraction/{f.relative_to(pkg).as_posix()}")
-        tar.add(REPO_ROOT / "requirements" / "sagemaker.txt", arcname="requirements.txt")
-    return buf.getvalue()
+    files = [(f, f.name) for f in sorted((REPO_ROOT / "entrypoints").glob("*.py"))]
+    files += [(f, f"sentiment_extraction/{f.relative_to(pkg).as_posix()}") for f in sorted(pkg.rglob("*.py"))]
+    files.append((REPO_ROOT / "requirements" / "sagemaker.txt", "requirements.txt"))
+    return files
+
+
+def package_source() -> bytes:
+    """sourcedir.tar.gz: entrypoints at the root, the package, and requirements.txt (auto-installed by the DLC).
+
+    Deterministic: fixed mtimes/owners/modes, LF line endings (Windows checkouts may have CRLF) and a gzip header
+    without a timestamp. The same commit therefore always gives the same bytes and the same `code_sha256`, no
+    matter which machine or OS packaged it.
+    """
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w", format=tarfile.PAX_FORMAT) as tar:
+        for path, arcname in _source_files():
+            data = path.read_bytes().replace(b"\r\n", b"\n")
+            info = tarfile.TarInfo(arcname)
+            info.size, info.mtime, info.mode = len(data), 0, 0o644
+            info.uid = info.gid = 0
+            info.uname = info.gname = ""
+            tar.addfile(info, io.BytesIO(data))
+    return gzip.compress(raw.getvalue(), compresslevel=9, mtime=0)
+
+
+def code_sha256(body: bytes) -> str:
+    return hashlib.sha256(body).hexdigest()
+
+
+def upload_code_once(s3, bucket: str, git_sha: str) -> tuple[str, str]:
+    """Upload code/<git_sha>/sourcedir.tar.gz once; never overwrite it. Returns (s3 uri, sha256).
+
+    If the object already exists, its recorded sha256 must equal this package's: a mismatch means the same commit
+    produced different code (e.g. a packaging bug), which would silently break code lineage.
+    """
+    body = package_source()
+    digest = code_sha256(body)
+    key = f"code/{git_sha}/sourcedir.tar.gz"
+    try:
+        head = s3.head_object(Bucket=bucket, Key=key)
+        existing = head.get("Metadata", {}).get("sha256")
+        if existing and existing != digest:
+            raise SystemExit(f"s3://{bucket}/{key} exists with sha256 {existing}, but this commit packages to {digest}")
+        if existing:
+            return f"s3://{bucket}/{key}", digest
+    except s3.exceptions.ClientError as ex:
+        if ex.response.get("Error", {}).get("Code") not in ("404", "NoSuchKey", "NotFound"):
+            raise
+    s3.put_object(Bucket=bucket, Key=key, Body=body, Metadata={"sha256": digest, "git_sha": git_sha})
+    return f"s3://{bucket}/{key}", digest
 
 
 def s3_exists(s3, bucket: str, prefix: str) -> bool:

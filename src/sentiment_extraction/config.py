@@ -29,6 +29,7 @@ class DataConfig:
     processed_dir: str
     n_folds: int = 5
     seed: int = 42
+    test_size: float = 0.1
 
 
 @dataclass(frozen=True)
@@ -62,6 +63,7 @@ class TrainConfig:
     top_k: int = 20
     seed: int = 42
     save_model: bool = True
+    train_eval_samples: int = 5000
 
 
 @dataclass(frozen=True)
@@ -134,6 +136,10 @@ def validate(cfg: Config) -> None:
         raise ValueError(f"train.lr out of range: {t.lr}")
     if not (0 <= t.warmup_ratio < 1):
         raise ValueError("train.warmup_ratio must be in [0, 1)")
+    if not (0 <= cfg.data.test_size < 0.5):
+        raise ValueError(f"data.test_size must be in [0, 0.5), got {cfg.data.test_size}")
+    if t.train_eval_samples < 0:
+        raise ValueError("train.train_eval_samples must be >= 0 (0 disables train-split metrics)")
 
 
 def load_config(path: str | Path = DEFAULT_CONFIG, overrides: dict | None = None) -> Config:

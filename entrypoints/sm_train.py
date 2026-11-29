@@ -1,6 +1,6 @@
 """SageMaker Training entry point (sagemaker_program). Runs inside the PyTorch GPU DLC.
 
-Inputs:  channel `train`  -> processed data (train_folds.csv, meta.json)
+Inputs:  channel `train`  -> processed data (train_folds.csv, test.csv holdout, meta.json)
          channel `config` -> config.resolved.yaml written by the launcher
 Env:     MLFLOW_RUN_ID, MLFLOW_SECRET_ARN, SE_REGION (set by the launcher; no credentials)
 """
@@ -12,6 +12,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from sentiment_extraction.config import load_config  # noqa: E402
+from sentiment_extraction.tracking.lineage import write_model_lineage  # noqa: E402
 from sentiment_extraction.tracking.mlflow_utils import JobLogger, load_secret_credentials  # noqa: E402
 from sentiment_extraction.training.trainer import run_training  # noqa: E402
 
@@ -59,6 +60,18 @@ def main():
     )
     with open(os.path.join(output_dir, "package_versions.json"), "w") as f:
         json.dump(versions, f, indent=2)
+
+    # Model lineage: the launcher's record (commit, data, code, hyperparameters, image) + this machine's runtime
+    # (GPU, CUDA, full pip freeze) + metrics, written into model.tar.gz and output.tar.gz.
+    launch_path = os.path.join(os.environ["SM_CHANNEL_CONFIG"], "lineage.json")
+    launch = json.load(open(launch_path, encoding="utf-8")) if os.path.exists(launch_path) else {}
+    if not launch:
+        print("WARNING: no lineage.json in the config channel; model lineage is runtime-only", flush=True)
+    model_dir = os.environ.get("SM_MODEL_DIR", "/opt/ml/model") if cfg.train.save_model else None
+    record = write_model_lineage(launch, summary, model_dir, output_dir)
+    print("model_lineage:", json.dumps({"git_sha": record.get("code", {}).get("git_sha"),
+                                        "processed_md5": record.get("data", {}).get("processed_md5"),
+                                        "runtime": record["environment"]["runtime"]}), flush=True)
     logger.log_artifacts(output_dir, "outputs")
     print("summary:", json.dumps(summary), flush=True)
 
