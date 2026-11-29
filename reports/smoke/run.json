@@ -1,0 +1,12 @@
+{
+  "mlflow_run_id": "db8dd23e81764aadbcb0937873329e9c",
+  "sagemaker_job_name": "se-smoke-fall-61130610-20261129-223123",
+  "git_sha": "6113061032c51309abde5a0d4e5cd7d1dfe1bb3b",
+  "data_md5": "682f061a058d463e3054b68439c1e61e",
+  "sagemaker_status": "Completed",
+  "training_seconds": 394,
+  "billable_seconds": 182,
+  "spot_savings_pct": 53.8,
+  "model_uri": "",
+  "output_uri": "s3://sentiment-extraction-dev-184089714381-use1/output/se-smoke-fall-61130610-20261129-223123/output/output.tar.gz"
+}
