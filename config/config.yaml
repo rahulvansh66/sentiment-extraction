@@ -53,9 +53,9 @@ predict:                   # separate stage: chosen model (default reports/train
   verify_tolerance: 0.005
 
 sagemaker:
-  instance_type: ml.g4dn.xlarge
+  instance_type: ml.g6.xlarge   # NVIDIA L4 24 GB, bf16 (was ml.g4dn.xlarge T4 fp16: ~2x slower)
   use_spot: true           # required: on-demand is rejected by the launcher
-  volume_size_gb: 10       # g4dn uses its 125 GB NVMe instance store; this is only used on EBS-only instances
+  volume_size_gb: 10       # g6/g4dn use their NVMe instance store (250/125 GB); only used on EBS-only instances
   max_runtime_s: 3600      # per fold
   max_wait_s: 7200         # spot: runtime + time waiting for capacity
   gpu_image: 763104351884.dkr.ecr.{region}.amazonaws.com/pytorch-training:2.8.0-gpu-py312-cu129-ubuntu22.04-sagemaker
