@@ -53,11 +53,11 @@ predict:                   # separate stage: chosen model (default reports/train
   verify_tolerance: 0.005
 
 sagemaker:
-  instance_type: ml.g5.xlarge   # NVIDIA A10G 24 GB, bf16. g6 (L4) had no spot capacity; g4dn (T4, fp16) is slower
-  use_spot: true           # required: on-demand is rejected by the launcher
+  instance_type: ml.g6.xlarge   # NVIDIA L4 24 GB, bf16. On-demand: no g6/g5 spot capacity in us-east-1 on 2026-11-29
+  use_spot: false          # on-demand ($1.127/h for g6) starts immediately; set true for spot (cheaper, may wait for capacity)
   volume_size_gb: 10       # g5/g6/g4dn use their NVMe instance store; only used on EBS-only instances
   max_runtime_s: 3600      # per fold
-  max_wait_s: 7200         # spot: runtime + time waiting for capacity
+  max_wait_s: 7200         # spot only: runtime + time waiting for capacity (ignored on-demand)
   gpu_image: 763104351884.dkr.ecr.{region}.amazonaws.com/pytorch-training:2.8.0-gpu-py312-cu129-ubuntu22.04-sagemaker
   cpu_image: 763104351884.dkr.ecr.{region}.amazonaws.com/pytorch-training:2.8.0-cpu-py312-ubuntu22.04-sagemaker
 

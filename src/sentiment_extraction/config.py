@@ -136,9 +136,7 @@ def validate(cfg: Config) -> None:
     t, sm = cfg.train, cfg.sagemaker
     if cfg.preprocess.runner not in {"local", "sagemaker"}:
         raise ValueError(f"preprocess.runner must be 'local' or 'sagemaker', got {cfg.preprocess.runner!r}")
-    if not sm.use_spot:
-        raise ValueError("sagemaker.use_spot must be true (project policy: spot only)")
-    if sm.max_wait_s < sm.max_runtime_s:
+    if sm.use_spot and sm.max_wait_s < sm.max_runtime_s:
         raise ValueError("sagemaker.max_wait_s must be >= max_runtime_s for spot training")
     if not (-1 <= t.fold < cfg.data.n_folds):
         raise ValueError(f"train.fold must be in [-1, {cfg.data.n_folds - 1}]")

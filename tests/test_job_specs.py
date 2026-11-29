@@ -26,15 +26,24 @@ def _validate(sm_model, op, params):
 
 
 def test_training_spec_valid_and_spot(sm_model):
-    cfg = load_config()
+    cfg = load_config(overrides={"sagemaker.use_spot": True})
     spec = smu.training_job_spec(cfg, INFRA, "se-train-f0-abcdef12-20261129-120000", "s3://b/code/x/sourcedir.tar.gz",
                                  "s3://b/data/processed/md5/", "s3://b/runs/j/", "runid123", "abcdef12" * 5)
     _validate(sm_model, "CreateTrainingJob", spec)
     assert spec["EnableManagedSpotTraining"] is True
-    assert spec["ResourceConfig"]["InstanceType"] == "ml.g5.xlarge"
+    assert spec["ResourceConfig"]["InstanceType"] == "ml.g6.xlarge"
     assert spec["StoppingCondition"]["MaxWaitTimeInSeconds"] >= spec["StoppingCondition"]["MaxRuntimeInSeconds"]
     assert json.loads(spec["HyperParameters"]["sagemaker_program"]) == "sm_train.py"
     assert "PASSWORD" not in json.dumps(spec["Environment"])  # credentials never go into the job definition
+
+
+def test_training_spec_on_demand(sm_model):
+    cfg = load_config(overrides={"sagemaker.use_spot": False})
+    spec = smu.training_job_spec(cfg, INFRA, "se-train-f0-abcdef12-20261129-120000", "s3://b/code/x/sourcedir.tar.gz",
+                                 "s3://b/data/processed/md5/", "s3://b/runs/j/", "runid123", "abcdef12" * 5)
+    _validate(sm_model, "CreateTrainingJob", spec)
+    assert spec["EnableManagedSpotTraining"] is False
+    assert "MaxWaitTimeInSeconds" not in spec["StoppingCondition"]  # AWS rejects it without spot
 
 
 def test_all_folds_scales_runtime(sm_model):

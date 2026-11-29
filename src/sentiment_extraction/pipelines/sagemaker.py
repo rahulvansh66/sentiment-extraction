@@ -232,7 +232,10 @@ def training_job_spec(cfg: Config, infra: Infra, name: str, code_uri: str, data_
         "InputDataConfig": [channel("train", data_uri), channel("config", config_uri)],
         "OutputDataConfig": {"S3OutputPath": f"s3://{infra.bucket}/output"},
         "ResourceConfig": {"InstanceType": sm.instance_type, "InstanceCount": 1, "VolumeSizeInGB": sm.volume_size_gb},
-        "StoppingCondition": {"MaxRuntimeInSeconds": runtime, "MaxWaitTimeInSeconds": runtime + (sm.max_wait_s - sm.max_runtime_s)},
+        # MaxWaitTimeInSeconds is only valid (and required) for spot; on-demand jobs are capped by runtime alone
+        "StoppingCondition": {"MaxRuntimeInSeconds": runtime,
+                              **({"MaxWaitTimeInSeconds": runtime + (sm.max_wait_s - sm.max_runtime_s)}
+                                 if sm.use_spot else {})},
         "EnableManagedSpotTraining": sm.use_spot,
         "CheckpointConfig": {"S3Uri": f"s3://{infra.bucket}/checkpoints/{name}", "LocalPath": "/opt/ml/checkpoints"},
         "Environment": {"MLFLOW_RUN_ID": mlflow_run_id, "MLFLOW_SECRET_ARN": infra.secret_arn,

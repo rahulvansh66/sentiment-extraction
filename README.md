@@ -41,7 +41,7 @@ The pipeline refuses to run on uncommitted or unpushed code, so commit and push 
 ```bash
 dvc repro preprocess        # local by default -> data/processed (+ reports/preprocess/run.json)
 dvc push && git add dvc.lock reports && git commit -m "..." && git push
-dvc repro train             # spot ml.g5.xlarge, fold/hparams from config/config.yaml
+dvc repro train             # ml.g6.xlarge (on-demand; sagemaker.use_spot for spot), fold/hparams from config/config.yaml
 uv run python -m sentiment_extraction.pipelines.train --smoke          # 1 epoch / 2k rows sanity run
 uv run python -m sentiment_extraction.pipelines.train --attach <job>   # finish tracking if the launcher died
 dvc repro -s predict        # chosen model -> reports/predict/submission.csv (CPU Processing job)
@@ -53,7 +53,7 @@ dvc repro -s predict        # chosen model -> reports/predict/submission.csv (CP
 | --- | --- | --- | --- |
 | Preprocess | **Local** | ~31k tweets, tokenizer only (no model, no GPU); about 1 min | $0 |
 | Preprocess (option) | SageMaker Processing `ml.t3.medium` | Same code in the AWS CPU container, for data that outgrows a laptop | ~$0.01 per run, plus ~5 min startup |
-| Train | SageMaker spot `ml.g5.xlarge` (A10G, bf16) | Needs a GPU; about 3x faster than the T4 (`ml.g4dn.xlarge`, $0.736/h). `ml.g6.xlarge` (L4, $1.127/h) is cheaper but often has no spot capacity | $1.408/h on-demand, less on spot |
+| Train | SageMaker on-demand `ml.g6.xlarge` (L4, bf16) | Needs a GPU. On-demand because g6/g5 spot often has no capacity in us-east-1; set `sagemaker.use_spot: true` to try spot (cheaper, may wait). T4 `ml.g4dn.xlarge` ($0.736/h) is slower | $1.127/h on-demand |
 
 To run preprocessing in AWS, set `preprocess.runner: sagemaker` in `config/config.yaml`, or pass it once:
 `python -m sentiment_extraction.pipelines.preprocess --runner sagemaker`. Either runner produces byte-identical
