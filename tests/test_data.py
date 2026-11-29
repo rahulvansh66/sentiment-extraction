@@ -68,3 +68,11 @@ def test_oracle_ceiling_matches_notebook(generated, tokenizer):
     score = np.mean([jaccard(p, g) for p, g in zip(pred, df.selected_text)])
     assert round(exact, 4) == 0.9499
     assert round(score, 4) == 0.9663
+
+
+def test_meta_is_deterministic(generated):
+    """No run-specific fields: identical data must keep an identical DVC hash (no needless retraining)."""
+    out, meta = generated
+    assert "lineage" not in meta
+    assert set(meta) == {"model_name", "n_folds", "seed", "max_len", "split_punct", "fix_mojibake", "ctx_shift",
+                         "context_format", "question", "mojibake", "stats"}

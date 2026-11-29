@@ -37,7 +37,9 @@ def pick_precision(requested: str, device: torch.device) -> str:
         return "fp32"
     if requested != "auto":
         return requested
-    return "bf16" if torch.cuda.is_bf16_supported() else "fp16"  # A10G/L4 -> bf16, T4 -> fp16
+    # Native bf16 needs Ampere+ (compute capability >= 8.0: A10G, L4, A100). is_bf16_supported() also returns
+    # True on a T4 (7.5) via slow emulation, so check the hardware generation instead.
+    return "bf16" if torch.cuda.get_device_capability(device)[0] >= 8 else "fp16"
 
 
 def encode_df(df: pd.DataFrame, codec: SpanCodec):

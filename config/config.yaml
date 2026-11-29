@@ -16,11 +16,12 @@ data:
   seed: 42
 
 preprocess:
+  runner: local            # local (default; small data, tokenizer only) | sagemaker (Processing job)
   tokenizer_name: roberta-base
   split_punct: true        # one token per character in runs of . ? !
   fix_mojibake: true       # model sees ' instead of the broken-apostrophe mojibake
   max_len_multiple: 32     # max_len = longest example rounded up to this multiple
-  instance_type: ml.t3.medium
+  instance_type: ml.t3.medium   # sagemaker runner only
   volume_size_gb: 5
   max_runtime_s: 1800
 
@@ -53,4 +54,5 @@ sagemaker:
 tracking:
   mlflow_experiment: sentiment-extraction
   ssm_prefix: /sentiment-extraction/dev
+  cloudwatch_log_group: /sentiment-extraction/dev/pipelines   # local runs (SageMaker jobs use /aws/sagemaker/*)
   require_clean_git: true

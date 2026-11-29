@@ -26,3 +26,12 @@ def test_unknown_key_rejected():
 def test_bad_fold_rejected():
     with pytest.raises(ValueError, match="fold"):
         load_config(DEFAULT_CONFIG, {"train.fold": 7})
+
+
+def test_preprocess_runner_defaults_to_local():
+    assert load_config().preprocess.runner == "local"
+
+
+def test_bad_preprocess_runner_rejected():
+    with pytest.raises(ValueError, match="runner"):
+        load_config(DEFAULT_CONFIG, {"preprocess.runner": "emr"})

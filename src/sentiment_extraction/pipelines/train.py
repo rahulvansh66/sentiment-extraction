@@ -2,6 +2,8 @@
 
     dvc repro train                                            # fold/hparams from config/config.yaml
     python -m sentiment_extraction.pipelines.train --smoke     # 1 epoch on 2k rows; writes reports/smoke/
+    python -m sentiment_extraction.pipelines.train --attach <job>   # re-attach after the launcher died:
+                                                               # wait, then finalize MLflow + reports/
 
 Steps: lineage checks -> upload processed data (content-addressed by DVC md5) and code (by git sha) ->
 MLflow run with params + lineage tags -> training job (run id in env) -> wait -> final tags -> reports/.
@@ -28,7 +30,10 @@ def main(argv=None):
     p = argparse.ArgumentParser()
     p.add_argument("--config", default=str(REPO_ROOT / "config" / "config.yaml"))
     p.add_argument("--smoke", action="store_true", help="1 epoch on 2k rows, no model save")
+    p.add_argument("--attach", metavar="JOB_NAME", help="wait for / finalize an existing job instead of launching")
     a = p.parse_args(argv)
+    if a.attach:
+        return attach(a.attach, a.config)
 
     overrides = {"train.epochs": 1, "train.save_model": False} if a.smoke else None
     cfg = load_config(a.config, overrides)
@@ -77,6 +82,11 @@ def main(argv=None):
         raise
     print(f"training job {name}\n{lineage_tags['sagemaker_console']}", flush=True)
 
+    finalize(sm, s3, infra.bucket, name, run_id, info["git_sha"], data_md5, report_dir)
+
+
+def finalize(sm, s3, bucket: str, name: str, run_id: str, git_sha: str, data_md5: str, report_dir) -> dict:
+    """Wait for the job, close the MLflow run with final tags, and write reports/<stage>/{metrics,run}.json."""
     d = smu.wait_for(lambda: sm.describe_training_job(TrainingJobName=name), "TrainingJobStatus", poll_s=60)
     status = d["TrainingJobStatus"]
     train_s, bill_s = d.get("TrainingTimeInSeconds", 0), d.get("BillableTimeInSeconds", 0)
@@ -84,7 +94,7 @@ def main(argv=None):
         "sagemaker_status": status, "training_seconds": train_s, "billable_seconds": bill_s,
         "spot_savings_pct": round(100 * (1 - bill_s / train_s), 1) if train_s else 0,
         "model_uri": d.get("ModelArtifacts", {}).get("S3ModelArtifacts", ""),
-        "output_uri": f"s3://{infra.bucket}/output/{name}/output/output.tar.gz",
+        "output_uri": f"s3://{bucket}/output/{name}/output/output.tar.gz",
     }
     if status != "Completed":
         final["failure_reason"] = d.get("FailureReason", "")
@@ -94,16 +104,33 @@ def main(argv=None):
         raise SystemExit(f"training job {status}: {d.get('FailureReason', '')}")
 
     # metrics.json from the job output -> reports/ (git-tracked, DVC metrics)
-    obj = s3.get_object(Bucket=infra.bucket, Key=f"output/{name}/output/output.tar.gz")["Body"].read()
+    obj = s3.get_object(Bucket=bucket, Key=f"output/{name}/output/output.tar.gz")["Body"].read()
     with tarfile.open(fileobj=io.BytesIO(obj), mode="r:gz") as tar:
         metrics = json.load(tar.extractfile("metrics.json"))
     report_dir.mkdir(parents=True, exist_ok=True)
     (report_dir / "metrics.json").write_text(json.dumps(metrics, indent=2) + "\n", encoding="utf-8")
-    run_info = {"mlflow_run_id": run_id, "sagemaker_job_name": name, "git_sha": info["git_sha"],
+    run_info = {"mlflow_run_id": run_id, "sagemaker_job_name": name, "git_sha": git_sha,
                 "data_md5": data_md5, **final}
     (report_dir / "run.json").write_text(json.dumps(run_info, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({"best_val_jaccard": metrics["best_val_jaccard"], **run_info}, indent=2), flush=True)
+    return run_info
 
+
+def attach(name: str, config_path: str) -> dict:
+    """Recover lineage from the job itself (tags + input channel), then finalize as the launcher would have."""
+    cfg = load_config(config_path)
+    session = boto3.Session(region_name=cfg.project.region)
+    infra = load_infra(cfg, session)
+    s3, sm = session.client("s3"), session.client("sagemaker")
+    d = sm.describe_training_job(TrainingJobName=name)
+    job_tags = {t["Key"]: t["Value"] for t in sm.list_tags(ResourceArn=d["TrainingJobArn"])["Tags"]}
+    train_uri = next(c["DataSource"]["S3DataSource"]["S3Uri"] for c in d["InputDataConfig"] if c["ChannelName"] == "train")
+    data_md5 = train_uri.rstrip("/").rsplit("/", 1)[-1]
+    smoke = "max_train_samples" in d.get("HyperParameters", {})
+    mu.load_local_credentials()
+    print(f"attached to {name} (mlflow run {job_tags['MlflowRunId']}, git {job_tags['GitSha'][:8]})", flush=True)
+    return finalize(sm, s3, infra.bucket, name, job_tags["MlflowRunId"], job_tags["GitSha"], data_md5,
+                    REPO_ROOT / "reports" / ("smoke" if smoke else "train"))
 
 if __name__ == "__main__":
     main()

@@ -1,7 +1,7 @@
 """SageMaker Processing entry point. Runs inside the PyTorch CPU DLC.
 
 /opt/ml/processing/input/raw     <- data/raw (content-addressed S3 prefix)
-/opt/ml/processing/input/config  <- config.resolved.yaml + lineage.json (git sha, raw md5, job name, image)
+/opt/ml/processing/input/config  <- config.resolved.yaml (+ lineage.json, kept with the job's S3 run folder)
 /opt/ml/processing/output        -> data/processed
 """
 import importlib.metadata as md
@@ -24,11 +24,10 @@ def main():
         split_punct=cfg.preprocess.split_punct, fix_mojibake=cfg.preprocess.fix_mojibake,
         max_len_multiple=cfg.preprocess.max_len_multiple,
     )
-    lineage_path = os.path.join(BASE, "input", "config", "lineage.json")
-    lineage = json.load(open(lineage_path)) if os.path.exists(lineage_path) else {}
-    lineage["package_versions"] = {p: md.version(p) for p in ("transformers", "tokenizers", "pandas", "scikit-learn")}
+    versions = {p: md.version(p) for p in ("transformers", "tokenizers", "pandas", "scikit-learn")}
+    print("package_versions:", json.dumps(versions), flush=True)  # lands in the job's CloudWatch log
     run(os.path.join(BASE, "input", "raw"), os.path.join(BASE, "output"),
-        cfg.data.train_file, cfg.data.inference_file, settings, lineage)
+        cfg.data.train_file, cfg.data.inference_file, settings)
 
 
 if __name__ == "__main__":

@@ -3,7 +3,9 @@
 Outputs in `out_dir`:
     train_folds.csv  textID, text, sentiment, selected_text, start_char, end_char, kfold
     inference.csv    textID, text, sentiment   (unlabelled set; predictions only)
-    meta.json        settings training must reuse (max_len, tokenizer flags) + lineage
+    meta.json        settings training must reuse (max_len, tokenizer flags) + data stats. Deterministic: run
+                     lineage lives in reports/preprocess/run.json, MLflow and CloudWatch, so identical data keeps
+                     an identical DVC hash and does not trigger downstream retraining.
 
 Run locally:  python -m sentiment_extraction.data.preprocess --raw-dir data/raw --out-dir data/processed
 On SageMaker: entrypoints/sm_preprocess.py calls `run` with container paths.
@@ -129,13 +131,11 @@ def preprocess(train_raw: pd.DataFrame, infer_raw: pd.DataFrame, settings: Prepr
     return train[TRAIN_COLS], infer[INFER_COLS], meta
 
 
-def run(raw_dir: str, out_dir: str, train_file: str, inference_file: str, settings: PreprocessSettings,
-        lineage: dict | None = None) -> dict:
+def run(raw_dir: str, out_dir: str, train_file: str, inference_file: str, settings: PreprocessSettings) -> dict:
     """IO wrapper: read raw CSVs, transform, write outputs, verify the written files round-trip."""
     train_raw = pd.read_csv(os.path.join(raw_dir, train_file))      # same parsing as the notebook (§1)
     infer_raw = pd.read_csv(os.path.join(raw_dir, inference_file))
     train, infer, meta = preprocess(train_raw, infer_raw, settings)
-    meta["lineage"] = lineage or {}
 
     os.makedirs(out_dir, exist_ok=True)
     # explicit "\n" so the files are byte-identical whether written on Windows or in the Linux container
@@ -159,11 +159,9 @@ def main(argv=None):
     p.add_argument("--train-file", default="train.csv")
     p.add_argument("--inference-file", default="inference.csv")
     p.add_argument("--settings-json", default="", help="PreprocessSettings as JSON (default values otherwise)")
-    p.add_argument("--lineage-json", default="")
     a = p.parse_args(argv)
     settings = PreprocessSettings(**json.loads(a.settings_json)) if a.settings_json else PreprocessSettings()
-    run(a.raw_dir, a.out_dir, a.train_file, a.inference_file, settings,
-        json.loads(a.lineage_json) if a.lineage_json else None)
+    run(a.raw_dir, a.out_dir, a.train_file, a.inference_file, settings)
 
 
 if __name__ == "__main__":

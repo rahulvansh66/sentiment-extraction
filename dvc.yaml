@@ -8,11 +8,17 @@ stages:
       - entrypoints/sm_preprocess.py
       - requirements/sagemaker.txt
     params:
+      # only keys that change the output; runner/instance settings are deliberately excluded
       - config/config.yaml:
           - data
-          - preprocess
+          - preprocess.tokenizer_name
+          - preprocess.split_punct
+          - preprocess.fix_mojibake
+          - preprocess.max_len_multiple
     outs:
       - data/processed
+      - reports/preprocess/run.json:
+          cache: false
 
   train:
     cmd: python -m sentiment_extraction.pipelines.train

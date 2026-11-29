@@ -22,12 +22,13 @@ provider "aws" {
 }
 
 module "ml_platform" {
-  source             = "../../modules/ml_platform"
-  project            = var.project
-  env                = var.env
-  ssm_prefix         = "/${var.project}/${var.env}"
-  budget_alert_email = var.budget_alert_email
-  monthly_budget_usd = var.monthly_budget_usd
+  source              = "../../modules/ml_platform"
+  project             = var.project
+  env                 = var.env
+  ssm_prefix          = "/${var.project}/${var.env}"
+  pipelines_log_group = "/${var.project}/${var.env}/pipelines"
+  budget_alert_email  = var.budget_alert_email
+  monthly_budget_usd  = var.monthly_budget_usd
 }
 
 variable "project" {
@@ -65,4 +66,8 @@ output "role_arn" {
 
 output "secret_name" {
   value = module.ml_platform.secret_name
+}
+
+output "pipelines_log_group" {
+  value = module.ml_platform.pipelines_log_group
 }

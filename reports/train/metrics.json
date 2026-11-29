@@ -1,0 +1,14 @@
+{
+  "best_val_jaccard": 0.7125780670804419,
+  "folds": [
+    {
+      "fold": 0,
+      "val_loss": 0.8105039636467568,
+      "val_jaccard": 0.7125780670804419,
+      "val_jaccard_neg": 0.5436166398030023,
+      "val_jaccard_neu": 0.9737731544270104,
+      "val_jaccard_pos": 0.5272669403816819,
+      "epoch": 3.0
+    }
+  ]
+}

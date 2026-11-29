@@ -76,6 +76,13 @@ resource "aws_s3_bucket_lifecycle_configuration" "ml" {
   depends_on = [aws_s3_bucket_versioning.ml]
 }
 
+# ------------------------------------------------------------------ logs for pipeline steps run outside SageMaker
+# (SageMaker jobs log to /aws/sagemaker/* automatically.) One stream per run, named after the run.
+resource "aws_cloudwatch_log_group" "pipelines" {
+  name              = var.pipelines_log_group
+  retention_in_days = var.log_retention_days
+}
+
 # ------------------------------------------------------------------ MLflow credentials (value set out of band)
 resource "aws_secretsmanager_secret" "mlflow" {
   name                    = "${var.project}/${var.env}/dagshub-mlflow"

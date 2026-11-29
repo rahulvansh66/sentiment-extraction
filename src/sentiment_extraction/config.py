@@ -33,6 +33,7 @@ class DataConfig:
 
 @dataclass(frozen=True)
 class PreprocessConfig:
+    runner: str = "local"
     tokenizer_name: str = "roberta-base"
     split_punct: bool = True
     fix_mojibake: bool = True
@@ -78,6 +79,7 @@ class SageMakerConfig:
 class TrackingConfig:
     mlflow_experiment: str
     ssm_prefix: str
+    cloudwatch_log_group: str = ""
     require_clean_git: bool = True
 
 
@@ -118,6 +120,8 @@ def _build(cls, raw: dict, section: str):
 
 def validate(cfg: Config) -> None:
     t, sm = cfg.train, cfg.sagemaker
+    if cfg.preprocess.runner not in {"local", "sagemaker"}:
+        raise ValueError(f"preprocess.runner must be 'local' or 'sagemaker', got {cfg.preprocess.runner!r}")
     if not sm.use_spot:
         raise ValueError("sagemaker.use_spot must be true (project policy: spot only)")
     if sm.max_wait_s < sm.max_runtime_s:

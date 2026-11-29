@@ -13,3 +13,7 @@ output "secret_arn" {
 output "secret_name" {
   value = aws_secretsmanager_secret.mlflow.name
 }
+
+output "pipelines_log_group" {
+  value = aws_cloudwatch_log_group.pipelines.name
+}

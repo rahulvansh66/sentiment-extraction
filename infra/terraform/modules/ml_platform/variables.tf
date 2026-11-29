@@ -43,3 +43,13 @@ variable "monthly_budget_usd" {
   type    = number
   default = 20
 }
+
+variable "pipelines_log_group" {
+  description = "CloudWatch log group for pipeline steps run locally; must match tracking.cloudwatch_log_group"
+  type        = string
+}
+
+variable "log_retention_days" {
+  type    = number
+  default = 30
+}
