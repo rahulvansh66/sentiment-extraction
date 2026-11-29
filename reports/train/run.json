@@ -1,0 +1,16 @@
+{
+  "mlflow_run_id": "331c174e516049de9023f0d989800489",
+  "sagemaker_job_name": "se-train-fall-985b89c5-20261129-234053",
+  "git_sha": "985b89c5c013a301ae94cd565579e79823530c04",
+  "data_md5": "682f061a058d463e3054b68439c1e61e",
+  "sagemaker_status": "Completed",
+  "training_seconds": 1045,
+  "billable_seconds": 1045,
+  "spot_savings_pct": 0.0,
+  "model_uri": "s3://sentiment-extraction-dev-184089714381-use1/output/se-train-fall-985b89c5-20261129-234053/output/model.tar.gz",
+  "output_uri": "s3://sentiment-extraction-dev-184089714381-use1/output/se-train-fall-985b89c5-20261129-234053/output/output.tar.gz",
+  "model_s3_version_id": "cKuidFA7f8Rw9HpCPIxlVzYq3N5PTiUC",
+  "model_etag": "1b934b618627973b744661696f60128c-158",
+  "model_bytes": 1318648433,
+  "registered_model": "sentiment-extraction-roberta-qa/1"
+}

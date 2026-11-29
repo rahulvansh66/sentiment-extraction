@@ -49,3 +49,84 @@ stages:
       hash: md5
       md5: 9e669eec79e486a6887f53c79a26c69b
       size: 1860
+  train:
+    cmd: python -m sentiment_extraction.pipelines.train
+    deps:
+    - path: data/processed
+      hash: md5
+      md5: 682f061a058d463e3054b68439c1e61e.dir
+      size: 4014957
+      nfiles: 4
+    - path: entrypoints/sm_train.py
+      hash: md5
+      md5: 1cf28d798eadd0a45501fc9c39fcc759
+      size: 3612
+    - path: requirements/sagemaker.txt
+      hash: md5
+      md5: 590486e728254e0f0d53b682b9a85b8f
+      size: 275
+    - path: src/sentiment_extraction/data
+      hash: md5
+      md5: d83538c42e8ba63238bc7160942d2e41.dir
+      size: 45266
+      nfiles: 6
+    - path: src/sentiment_extraction/evaluation
+      hash: md5
+      md5: 1742bae321f34bbdc5c15c5d1668c6f7.dir
+      size: 11513
+      nfiles: 6
+    - path: src/sentiment_extraction/pipelines/sagemaker.py
+      hash: md5
+      md5: cfc393dcf9a00388f79fbb28f2a9c35f
+      size: 13381
+    - path: src/sentiment_extraction/pipelines/train.py
+      hash: md5
+      md5: d576976acde12614a7bce33a8e901bc0
+      size: 12957
+    - path: src/sentiment_extraction/tracking
+      hash: md5
+      md5: e13a09339a3d6ba6aa3ac1456ac27a43.dir
+      size: 63259
+      nfiles: 8
+    - path: src/sentiment_extraction/training
+      hash: md5
+      md5: 7bb09f61bc0a917f6f23d8f3bfa777dc.dir
+      size: 67866
+      nfiles: 4
+    params:
+      config/config.yaml:
+        model:
+          name: roberta-base
+        sagemaker:
+          instance_type: ml.g6.xlarge
+          use_spot: false
+          volume_size_gb: 10
+          max_runtime_s: 3600
+          max_wait_s: 7200
+          gpu_image: 
+            763104351884.dkr.ecr.{region}.amazonaws.com/pytorch-training:2.8.0-gpu-py312-cu129-ubuntu22.04-sagemaker
+          cpu_image: 
+            763104351884.dkr.ecr.{region}.amazonaws.com/pytorch-training:2.8.0-cpu-py312-ubuntu22.04-sagemaker
+        train:
+          fold: -1
+          epochs: 3
+          lr: 3e-05
+          batch_size: 32
+          weight_decay: 0.01
+          warmup_ratio: 0.1
+          max_grad_norm: 1.0
+          precision: auto
+          evals_per_epoch: 1
+          top_k: 20
+          seed: 42
+          save_model: true
+          train_eval_samples: 5000
+    outs:
+    - path: reports/train/metrics.json
+      hash: md5
+      md5: 5ff1ab44406f721814be9d834dcd6704
+      size: 4312
+    - path: reports/train/run.json
+      hash: md5
+      md5: cd179f885276c51b4258eac9def8d12d
+      size: 836
