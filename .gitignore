@@ -1,0 +1,13 @@
+docs/personal
+docs/ref
+
+.env
+CLAUDE.md
+.claudeignore
+.venv/
+__pycache__/
+.ipynb_checkpoints/
+
+# local training runs
+outputs/
+.smoke/
