@@ -45,8 +45,6 @@ def data_dir(tmp_path_factory):
     train["kfold"] = [i % 2 for i in range(len(train))]
     train.to_csv(d / "train_folds.csv", index=False)
     test.to_csv(d / "test.csv", index=False)
-    infer = pd.read_csv(src / "inference.csv", keep_default_na=False)
-    infer.groupby("sentiment").head(6).to_csv(d / "inference.csv", index=False)  # 18 rows, every sentiment
     meta = json.loads((src / "meta.json").read_text(encoding="utf-8"))
     (d / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
     return d
@@ -118,21 +116,9 @@ def test_output_files(trained):
     for name in ("test_preds_fold0.csv", "oof_fold0.csv"):
         cols = pd.read_csv(data_out / name, nrows=0).columns
         assert "id" in cols and "textID" not in cols, name
-    for name in ("test_logits_fold0.npz", "oof_logits_fold0.npz", "inference_logits_fold0.npz"):
+    for name in ("test_logits_fold0.npz", "oof_logits_fold0.npz"):
         assert "id" in np.load(data_out / name, allow_pickle=True).files, name
-
-
-def test_submission(trained, data_dir):
-    _, _, data_out, ckpt = trained
-    infer = pd.read_csv(data_dir / "inference.csv", keep_default_na=False)
-    sub = pd.read_csv(data_out / "submission.csv", keep_default_na=False)
-    assert list(sub.columns) == ["id", "selected_text"]
-    assert sub["id"].tolist() == infer["textID"].tolist()               # every inference row, in order
-    assert all(p in t for p, t in zip(sub["selected_text"], infer["text"]))  # spans are substrings of the tweet
-    neutral = infer["sentiment"] == "neutral"
-    assert (sub.loc[neutral, "selected_text"] == infer.loc[neutral, "text"]).all()  # neutral rule
-    for k in (0, 1):
-        assert (ckpt / f"fold{k}" / f"inference_logits_fold{k}.npz").exists()  # survives a spot restart
+    assert not (data_out / "submission.csv").exists()  # inference is the separate predict stage
 
 
 def test_spot_restart_reuses_finished_folds(trained, tiny_model_dir, data_dir, cfg, tmp_path):

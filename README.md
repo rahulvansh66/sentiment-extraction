@@ -44,6 +44,7 @@ dvc push && git add dvc.lock reports && git commit -m "..." && git push
 dvc repro train             # spot ml.g4dn.xlarge, fold/hparams from config/config.yaml
 uv run python -m sentiment_extraction.pipelines.train --smoke          # 1 epoch / 2k rows sanity run
 uv run python -m sentiment_extraction.pipelines.train --attach <job>   # finish tracking if the launcher died
+dvc repro -s predict        # chosen model -> reports/predict/submission.csv (CPU Processing job)
 ```
 
 ### Where each step runs
@@ -99,19 +100,35 @@ and `*_loss`. The training-sample loss is `train_eval_loss`, because `train_loss
 Each run also logs its input data as an MLflow dataset whose digest is the DVC md5. The artifacts are
 `oof_fold<k>.csv`, `test_preds_fold<k>.csv` and logits `.npz` files, for error analysis and ensembling.
 
-### Predictions for the inference set (`submission.csv`)
+### Predictions for the inference set (`predict` stage, `submission.csv`)
 
-Each trained fold's selected checkpoint also scores the unlabelled `data/processed/inference.csv`. The logits are
-averaged over the folds and decoded with the same rules as every scored split, including the neutral rule. The
-result is written to `submission.csv`, which is in the job output, in MLflow (`outputs/`) and in
-`reports/train/submission.csv`:
+Training never touches the unlabelled `data/processed/inference.csv`. A separate `predict` stage runs the model you
+chose on it, so experiments don't pay for inference, the submission always comes from a chosen model, and
+predictions can be regenerated without retraining.
+
+```bash
+dvc repro -s predict      # model of the latest training (reports/train/run.json)
+uv run python -m sentiment_extraction.pipelines.predict --model-run-id <mlflow run id>   # any earlier run
+```
+
+- **Model:** the 3-fold ensemble from `model.tar.gz`. Each fold scores every row, and the logits are averaged, which
+  is the same ensemble that training reports as `test_ensemble_*`. Encoding (`max_len`, tokenizer flags) and decoding
+  (`top_k`, neutral rule) are read from the archive, so they match how the model was trained.
+- **Where:** a CPU SageMaker Processing job (`predict.instance_type`, default `ml.m5.xlarge`). It needs no GPU quota,
+  so it never blocks a training job. Each batch is padded only to its longest tweet.
+- **Safety checks:** the launcher refuses to run if the model object in S3 is no longer the one training recorded
+  (ETag and version ID). The job also re-scores the labelled holdout with the same model. `verify_test_ensemble_jaccard`
+  must be within `predict.verify_tolerance` of training's `test_ensemble_jaccard`, or the submission is not written.
+- **Outputs:** `reports/predict/submission.csv`, `summary.json` (the verification and timing) and `run.json`
+  (which model, data and code). An MLflow run is linked to the training run (`model_run_id`). The averaged logits
+  (`inference_logits.npz`) stay in S3.
 
 ```
 id,selected_text
 f87dea47db,"Last session of the day  http://twitpic.com/67ezh"
 ```
 
-Every per-tweet file that training writes names the tweet column `id`: the submission, the oof/test predictions,
+Every per-tweet file the pipeline writes names the tweet column `id`: the submission, the oof/test predictions,
 and the logits `.npz` files. `data/processed/*.csv` keeps Kaggle's `textID`, so changing the output naming does not
 create a new data version.
 

@@ -55,7 +55,8 @@ def test_processing_spec_valid(sm_model):
 def test_source_package_layout():
     with tarfile.open(fileobj=io.BytesIO(smu.package_source()), mode="r:gz") as tar:
         names = set(tar.getnames())
-    assert {"sm_train.py", "sm_preprocess.py", "requirements.txt",
+    assert {"sm_train.py", "sm_preprocess.py", "sm_predict.py", "requirements.txt",
+            "sentiment_extraction/inference/predict.py", "sentiment_extraction/pipelines/predict.py",
             "sentiment_extraction/__init__.py", "sentiment_extraction/training/trainer.py",
             "sentiment_extraction/data/span_codec.py"} <= names
     assert not any("__pycache__" in n for n in names)

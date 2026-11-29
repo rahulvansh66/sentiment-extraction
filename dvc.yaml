@@ -43,5 +43,31 @@ stages:
     outs:
       - reports/train/run.json:
           cache: false
-      - reports/train/submission.csv:   # fold-ensemble predictions for data/processed/inference.csv
+
+  predict:
+    # The chosen finished model (fold ensemble) on data/processed/inference.csv. Depends on the training report,
+    # so it re-runs when a new model is trained. For an older model:
+    #   python -m sentiment_extraction.pipelines.predict --model-run-id <mlflow run id>
+    cmd: python -m sentiment_extraction.pipelines.predict
+    deps:
+      - reports/train/run.json
+      - data/processed
+      - src/sentiment_extraction/inference
+      - src/sentiment_extraction/data
+      - src/sentiment_extraction/evaluation
+      - src/sentiment_extraction/training/trainer.py
+      - src/sentiment_extraction/pipelines/predict.py
+      - src/sentiment_extraction/pipelines/sagemaker.py
+      - entrypoints/sm_predict.py
+      - requirements/sagemaker.txt
+    params:
+      - config/config.yaml:
+          - predict
+    metrics:
+      - reports/predict/summary.json:
+          cache: false
+    outs:
+      - reports/predict/submission.csv:
+          cache: false
+      - reports/predict/run.json:
           cache: false

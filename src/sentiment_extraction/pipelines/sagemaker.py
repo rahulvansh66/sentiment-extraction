@@ -6,7 +6,7 @@ S3 layout (bucket from Terraform):
     data/processed/<dvc_md5>/...
     runs/<job_name>/config.resolved.yaml     exact config each job ran with
     runs/<job_name>/lineage.json             data/code/env lineage; training copies it into model.tar.gz
-    processing/<job_name>/output/            Processing job outputs
+    processing/<job_name>/output/            Processing job outputs (preprocess: data/processed; predict: submission)
     output/<job_name>/                       Training model.tar.gz + output.tar.gz
     checkpoints/<job_name>/                  spot checkpoints (expire after 14 days)
 """
@@ -147,24 +147,28 @@ def tags(cfg: Config, extra: dict) -> list[dict]:
 # ---------------------------------------------------------------- job specs (pure; validated offline in tests)
 # Note: SageMaker limits each Environment value to 256 chars, so structured metadata travels as files in the
 # `config` input (runs/<job_name>/), never as env vars.
+def _s3_in(input_name: str, uri: str, local: str) -> dict:
+    return {"InputName": input_name, "S3Input": {"S3Uri": uri, "LocalPath": local, "S3DataType": "S3Prefix",
+                                                 "S3InputMode": "File", "S3DataDistributionType": "FullyReplicated"}}
+
+
+def _shell(entrypoint: str) -> str:
+    return ("set -e; cd /opt/ml/processing/input/code && tar -xzf sourcedir.tar.gz && "
+            f"pip install --quiet --disable-pip-version-check -r requirements.txt && python {entrypoint}")
+
+
 def processing_job_spec(cfg: Config, infra: Infra, name: str, code_uri: str, raw_uri: str, config_uri: str,
                         lineage: dict) -> dict:
     p = cfg.preprocess
-    script = ("set -e; cd /opt/ml/processing/input/code && tar -xzf sourcedir.tar.gz && "
-              "pip install --quiet --disable-pip-version-check -r requirements.txt && python sm_preprocess.py")
-
-    def s3_in(input_name, uri, local):
-        return {"InputName": input_name, "S3Input": {"S3Uri": uri, "LocalPath": local, "S3DataType": "S3Prefix",
-                                                     "S3InputMode": "File", "S3DataDistributionType": "FullyReplicated"}}
-
     return {
         "ProcessingJobName": name,
         "RoleArn": infra.role_arn,
-        "AppSpecification": {"ImageUri": cfg.image("cpu"), "ContainerEntrypoint": ["bash", "-c", script]},
+        "AppSpecification": {"ImageUri": cfg.image("cpu"),
+                             "ContainerEntrypoint": ["bash", "-c", _shell("sm_preprocess.py")]},
         "ProcessingInputs": [
-            s3_in("code", code_uri, f"{PROC}/input/code"),
-            s3_in("raw", raw_uri, f"{PROC}/input/raw"),
-            s3_in("config", config_uri, f"{PROC}/input/config"),
+            _s3_in("code", code_uri, f"{PROC}/input/code"),
+            _s3_in("raw", raw_uri, f"{PROC}/input/raw"),
+            _s3_in("config", config_uri, f"{PROC}/input/config"),
         ],
         "ProcessingOutputConfig": {"Outputs": [{
             "OutputName": "processed",
@@ -175,6 +179,35 @@ def processing_job_spec(cfg: Config, infra: Infra, name: str, code_uri: str, raw
                                                   "VolumeSizeInGB": p.volume_size_gb}},
         "StoppingCondition": {"MaxRuntimeInSeconds": p.max_runtime_s},
         "Tags": tags(cfg, {"GitSha": lineage.get("git_sha", ""), "Stage": "preprocess"}),
+    }
+
+
+def predict_job_spec(cfg: Config, infra: Infra, name: str, code_uri: str, model_uri: str, data_uri: str,
+                     config_uri: str, git_sha: str, model_run_id: str) -> dict:
+    """CPU Processing job: model.tar.gz (one S3 object, so the prefix input fetches exactly it) + data -> submission."""
+    p = cfg.predict
+    if not model_uri.endswith("/model.tar.gz"):
+        raise ValueError(f"model_uri must point at a model.tar.gz object, got {model_uri}")
+    return {
+        "ProcessingJobName": name,
+        "RoleArn": infra.role_arn,
+        "AppSpecification": {"ImageUri": cfg.image("cpu"),
+                             "ContainerEntrypoint": ["bash", "-c", _shell("sm_predict.py")]},
+        "ProcessingInputs": [
+            _s3_in("code", code_uri, f"{PROC}/input/code"),
+            _s3_in("model", model_uri, f"{PROC}/input/model"),
+            _s3_in("data", data_uri, f"{PROC}/input/data"),
+            _s3_in("config", config_uri, f"{PROC}/input/config"),
+        ],
+        "ProcessingOutputConfig": {"Outputs": [{
+            "OutputName": "predictions",
+            "S3Output": {"S3Uri": f"s3://{infra.bucket}/processing/{name}/output", "LocalPath": f"{PROC}/output",
+                         "S3UploadMode": "EndOfJob"},
+        }]},
+        "ProcessingResources": {"ClusterConfig": {"InstanceCount": 1, "InstanceType": p.instance_type,
+                                                  "VolumeSizeInGB": p.volume_size_gb}},
+        "StoppingCondition": {"MaxRuntimeInSeconds": p.max_runtime_s},
+        "Tags": tags(cfg, {"GitSha": git_sha, "ModelRunId": model_run_id, "Stage": "predict"}),
     }
 
 

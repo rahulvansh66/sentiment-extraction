@@ -67,6 +67,17 @@ class TrainConfig:
 
 
 @dataclass(frozen=True)
+class PredictConfig:
+    """Separate inference stage: the chosen finished model (fold ensemble) on data/processed/inference.csv."""
+    instance_type: str = "ml.m5.xlarge"   # CPU SageMaker Processing job (no GPU quota needed)
+    volume_size_gb: int = 10
+    max_runtime_s: int = 3600
+    batch_size: int = 64
+    verify_on_test: bool = True           # re-score the labelled holdout with the same model as a sanity check
+    verify_tolerance: float = 0.005       # max |verify_test_ensemble_jaccard - training's test_ensemble_jaccard|
+
+
+@dataclass(frozen=True)
 class SageMakerConfig:
     instance_type: str
     use_spot: bool
@@ -92,6 +103,7 @@ class Config:
     preprocess: PreprocessConfig
     model: ModelConfig
     train: TrainConfig
+    predict: PredictConfig
     sagemaker: SageMakerConfig
     tracking: TrackingConfig
     source_path: str = field(default="", compare=False)
@@ -108,7 +120,7 @@ class Config:
 
 _SECTIONS = {
     "project": ProjectConfig, "data": DataConfig, "preprocess": PreprocessConfig, "model": ModelConfig,
-    "train": TrainConfig, "sagemaker": SageMakerConfig, "tracking": TrackingConfig,
+    "train": TrainConfig, "predict": PredictConfig, "sagemaker": SageMakerConfig, "tracking": TrackingConfig,
 }
 
 
@@ -138,6 +150,8 @@ def validate(cfg: Config) -> None:
         raise ValueError("train.warmup_ratio must be in [0, 1)")
     if not (0 <= cfg.data.test_size < 0.5):
         raise ValueError(f"data.test_size must be in [0, 0.5), got {cfg.data.test_size}")
+    if cfg.predict.batch_size < 1 or not (0 <= cfg.predict.verify_tolerance < 1):
+        raise ValueError("predict.batch_size must be >= 1 and predict.verify_tolerance in [0, 1)")
     if t.train_eval_samples < 0:
         raise ValueError("train.train_eval_samples must be >= 0 (0 disables train-split metrics)")
 

@@ -44,6 +44,14 @@ train:
   save_model: true
   train_eval_samples: 5000 # fixed sample of the training folds scored at every eval (train_*); 0 = off
 
+predict:                   # separate stage: chosen model (default reports/train/run.json) -> submission.csv
+  instance_type: ml.m5.xlarge   # CPU SageMaker Processing job; no GPU quota, never blocks training
+  volume_size_gb: 10
+  max_runtime_s: 3600
+  batch_size: 64
+  verify_on_test: true     # also re-score test.csv with the same model and compare to training's test_ensemble_jaccard
+  verify_tolerance: 0.005
+
 sagemaker:
   instance_type: ml.g4dn.xlarge
   use_spot: true           # required: on-demand is rejected by the launcher

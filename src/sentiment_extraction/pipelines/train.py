@@ -19,7 +19,6 @@ import boto3
 import yaml
 
 from sentiment_extraction.config import REPO_ROOT, load_config, load_infra
-from sentiment_extraction.evaluation.submission import SUBMISSION_FILE
 from sentiment_extraction.pipelines import sagemaker as smu
 from sentiment_extraction.tracking import lineage as lin
 from sentiment_extraction.tracking import mlflow_utils as mu
@@ -183,14 +182,8 @@ def finalize(sm, s3, bucket: str, name: str, run_id: str, git_sha: str, data_md5
     obj = s3.get_object(Bucket=bucket, Key=f"output/{name}/output/output.tar.gz")["Body"].read()
     with tarfile.open(fileobj=io.BytesIO(obj), mode="r:gz") as tar:
         metrics = json.load(tar.extractfile("metrics.json"))
-        submission = tar.extractfile(SUBMISSION_FILE).read() if SUBMISSION_FILE in tar.getnames() else None
     report_dir.mkdir(parents=True, exist_ok=True)
     (report_dir / "metrics.json").write_text(json.dumps(metrics, indent=2) + "\n", encoding="utf-8")
-    if submission is not None:  # the predictions for inference.csv, tied to this run's code + data in git
-        (report_dir / SUBMISSION_FILE).write_bytes(submission)
-        print(f"submission: {report_dir / SUBMISSION_FILE}", flush=True)
-    else:
-        print("WARNING: no submission.csv in the job output", flush=True)
     if identity:
         if report_dir.name == "train":  # smoke runs are never registered
             version = register_model(run_id, final["model_uri"], metrics,
