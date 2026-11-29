@@ -11,3 +11,10 @@ __pycache__/
 # local training runs
 outputs/
 .smoke/
+
+# terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log

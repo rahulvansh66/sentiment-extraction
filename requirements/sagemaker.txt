@@ -1,0 +1,5 @@
+# Extra packages installed inside the AWS PyTorch DLC (torch, numpy, pandas, scikit-learn ship with the image).
+# Pinned to uv.lock versions so jobs tokenize exactly like local runs. Exact versions are logged per job.
+transformers==5.24.1
+mlflow-skinny==3.18.0
+pyyaml==6.0.4

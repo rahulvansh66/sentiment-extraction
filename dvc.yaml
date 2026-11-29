@@ -1,0 +1,39 @@
+stages:
+  preprocess:
+    cmd: python -m sentiment_extraction.pipelines.preprocess
+    deps:
+      - data/raw
+      - src/sentiment_extraction/data
+      - src/sentiment_extraction/pipelines/preprocess.py
+      - entrypoints/sm_preprocess.py
+      - requirements/sagemaker.txt
+    params:
+      - config/config.yaml:
+          - data
+          - preprocess
+    outs:
+      - data/processed
+
+  train:
+    cmd: python -m sentiment_extraction.pipelines.train
+    deps:
+      - data/processed
+      - src/sentiment_extraction/data
+      - src/sentiment_extraction/training
+      - src/sentiment_extraction/evaluation
+      - src/sentiment_extraction/tracking
+      - src/sentiment_extraction/pipelines/train.py
+      - src/sentiment_extraction/pipelines/sagemaker.py
+      - entrypoints/sm_train.py
+      - requirements/sagemaker.txt
+    params:
+      - config/config.yaml:
+          - model
+          - train
+          - sagemaker
+    metrics:
+      - reports/train/metrics.json:
+          cache: false
+    outs:
+      - reports/train/run.json:
+          cache: false

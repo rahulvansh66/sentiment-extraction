@@ -1,0 +1,56 @@
+# Single source of truth for pipeline parameters. DVC tracks these sections as stage params (dvc.yaml),
+# and every MLflow run logs the fully resolved copy. Infra identifiers (bucket, role, secret) are NOT here:
+# Terraform writes them to SSM Parameter Store under tracking.ssm_prefix.
+
+project:
+  name: sentiment-extraction
+  env: dev
+  region: us-east-1
+
+data:
+  raw_dir: data/raw
+  train_file: train.csv
+  inference_file: inference.csv       # unlabelled Kaggle "test" set
+  processed_dir: data/processed
+  n_folds: 5
+  seed: 42
+
+preprocess:
+  tokenizer_name: roberta-base
+  split_punct: true        # one token per character in runs of . ? !
+  fix_mojibake: true       # model sees ' instead of the broken-apostrophe mojibake
+  max_len_multiple: 32     # max_len = longest example rounded up to this multiple
+  instance_type: ml.t3.medium
+  volume_size_gb: 5
+  max_runtime_s: 1800
+
+model:
+  name: roberta-base
+
+train:
+  fold: 0                  # -1 = all folds in one job
+  epochs: 3
+  lr: 3.0e-5
+  batch_size: 32
+  weight_decay: 0.01
+  warmup_ratio: 0.1
+  max_grad_norm: 1.0
+  precision: auto          # fp16 on T4, bf16 on A10G/L4
+  evals_per_epoch: 1
+  top_k: 20
+  seed: 42
+  save_model: true
+
+sagemaker:
+  instance_type: ml.g4dn.xlarge
+  use_spot: true           # required: on-demand is rejected by the launcher
+  volume_size_gb: 10       # g4dn uses its 125 GB NVMe instance store; this is only used on EBS-only instances
+  max_runtime_s: 3600      # per fold
+  max_wait_s: 7200         # spot: runtime + time waiting for capacity
+  gpu_image: 763104351884.dkr.ecr.{region}.amazonaws.com/pytorch-training:2.8.0-gpu-py312-cu129-ubuntu22.04-sagemaker
+  cpu_image: 763104351884.dkr.ecr.{region}.amazonaws.com/pytorch-training:2.8.0-cpu-py312-ubuntu22.04-sagemaker
+
+tracking:
+  mlflow_experiment: sentiment-extraction
+  ssm_prefix: /sentiment-extraction/dev
+  require_clean_git: true

@@ -1,6 +1,8 @@
 # Data
 
 The CSVs are versioned with DVC and stored on DagsHub. Run `dvc pull` to download them.
+`data/raw` is tracked by `raw.dvc`; `data/processed` is an output of the `preprocess` stage in `dvc.yaml`
+(regenerate with `dvc repro preprocess`, which runs a SageMaker Processing job).
 
 ## Naming convention
 
@@ -11,7 +13,7 @@ The CSVs are versioned with DVC and stored on DagsHub. Run `dvc pull` to downloa
 | `processed/train_folds.csv` | Cleaned train set, with char spans and a `kfold` column for CV | yes |
 | `processed/inference.csv` | Cleaned inference set | **no** |
 | `processed/test.csv` | *(planned)* Labeled holdout split from `train.csv`, never used for training or CV | yes |
-| `processed/config.json` | Preprocessing settings that training must reuse | — |
+| `processed/meta.json` | Preprocessing settings training must reuse (`max_len`, tokenizer flags) plus lineage (git sha, raw md5, job) | — |
 
 - **train / validation:** rows of `train_folds.csv`. Fold `k` validates and the other folds train.
 - **test:** the labeled holdout only. Score on it once, at the end.

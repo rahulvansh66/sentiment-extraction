@@ -1,0 +1,181 @@
+"""SageMaker plumbing shared by the pipeline stages: S3 layout, code packaging, job specs, waiting.
+
+S3 layout (bucket from Terraform):
+    code/<git_sha>/sourcedir.tar.gz          immutable per commit
+    data/raw/<dvc_md5>/...                   immutable, content-addressed
+    data/processed/<dvc_md5>/...
+    runs/<job_name>/config.resolved.yaml     exact config each job ran with
+    processing/<job_name>/output/            Processing job outputs
+    output/<job_name>/                       Training model.tar.gz + output.tar.gz
+    checkpoints/<job_name>/                  spot checkpoints (expire after 14 days)
+"""
+from __future__ import annotations
+
+import io
+import json
+import tarfile
+import time
+from pathlib import Path
+
+from sentiment_extraction.config import REPO_ROOT, Config, Infra
+
+NUM = r"([0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?)"
+TRAIN_METRICS = [
+    {"Name": "train_loss", "Regex": rf"train_loss={NUM}"},
+    {"Name": "val_loss", "Regex": rf"\bval_loss={NUM}"},
+    {"Name": "val_jaccard", "Regex": rf"\bval_jaccard={NUM}"},
+    {"Name": "val_jaccard_pos", "Regex": rf"val_jaccard_pos={NUM}"},
+    {"Name": "val_jaccard_neg", "Regex": rf"val_jaccard_neg={NUM}"},
+    {"Name": "val_jaccard_neu", "Regex": rf"val_jaccard_neu={NUM}"},
+    {"Name": "epoch", "Regex": rf"\bepoch={NUM}"},
+    {"Name": "best_val_jaccard", "Regex": rf"best_val_jaccard={NUM}"},
+]
+PROC = "/opt/ml/processing"
+
+
+# ---------------------------------------------------------------- packaging & S3
+def package_source() -> bytes:
+    """sourcedir.tar.gz: entrypoints at the root, the package, and requirements.txt (auto-installed by the DLC)."""
+    buf = io.BytesIO()
+    pkg = REPO_ROOT / "src" / "sentiment_extraction"
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for f in sorted((REPO_ROOT / "entrypoints").glob("*.py")):
+            tar.add(f, arcname=f.name)
+        for f in sorted(pkg.rglob("*.py")):
+            tar.add(f, arcname=f"sentiment_extraction/{f.relative_to(pkg).as_posix()}")
+        tar.add(REPO_ROOT / "requirements" / "sagemaker.txt", arcname="requirements.txt")
+    return buf.getvalue()
+
+
+def s3_exists(s3, bucket: str, prefix: str) -> bool:
+    return s3.list_objects_v2(Bucket=bucket, Prefix=prefix, MaxKeys=1).get("KeyCount", 0) > 0
+
+
+def upload_dir_once(s3, local_dir: Path, bucket: str, prefix: str) -> str:
+    """Upload a directory to an immutable prefix unless it is already there. Returns the s3:// URI."""
+    prefix = prefix.rstrip("/") + "/"
+    if not s3_exists(s3, bucket, prefix):
+        for f in sorted(p for p in Path(local_dir).rglob("*") if p.is_file()):
+            s3.upload_file(str(f), bucket, prefix + f.relative_to(local_dir).as_posix())
+    return f"s3://{bucket}/{prefix}"
+
+
+def put_bytes(s3, bucket: str, key: str, body: bytes) -> str:
+    s3.put_object(Bucket=bucket, Key=key, Body=body)
+    return f"s3://{bucket}/{key}"
+
+
+def download_prefix(s3, bucket: str, prefix: str, local_dir: Path) -> list[Path]:
+    prefix = prefix.rstrip("/") + "/"
+    out = []
+    for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix):
+        for obj in page.get("Contents", []):
+            dest = Path(local_dir) / obj["Key"][len(prefix):]
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            s3.download_file(bucket, obj["Key"], str(dest))
+            out.append(dest)
+    return out
+
+
+def image_digest(session, image_uri: str) -> str:
+    """sha256 digest of a pinned DLC tag (recorded so the exact image can be pulled later)."""
+    registry, rest = image_uri.split(".dkr.ecr.", 1)
+    repo_tag = rest.split("/", 1)[1]
+    repo, tag = repo_tag.rsplit(":", 1)
+    region = rest.split(".", 1)[0]
+    ecr = session.client("ecr", region_name=region)
+    d = ecr.describe_images(registryId=registry, repositoryName=repo, imageIds=[{"imageTag": tag}])
+    return d["imageDetails"][0]["imageDigest"]
+
+
+def job_name(kind: str, git_sha: str) -> str:
+    return f"se-{kind}-{git_sha[:8]}-{time.strftime('%Y%m%d-%H%M%S')}"
+
+
+def tags(cfg: Config, extra: dict) -> list[dict]:
+    base = {"Project": cfg.project.name, "Environment": cfg.project.env, **extra}
+    return [{"Key": k, "Value": str(v)[:256]} for k, v in base.items()]
+
+
+# ---------------------------------------------------------------- job specs (pure; validated offline in tests)
+def processing_job_spec(cfg: Config, infra: Infra, name: str, code_uri: str, raw_uri: str, config_uri: str,
+                        lineage: dict) -> dict:
+    p = cfg.preprocess
+    script = ("set -e; cd /opt/ml/processing/input/code && tar -xzf sourcedir.tar.gz && "
+              "pip install --quiet --disable-pip-version-check -r requirements.txt && python sm_preprocess.py")
+
+    def s3_in(input_name, uri, local):
+        return {"InputName": input_name, "S3Input": {"S3Uri": uri, "LocalPath": local, "S3DataType": "S3Prefix",
+                                                     "S3InputMode": "File", "S3DataDistributionType": "FullyReplicated"}}
+
+    return {
+        "ProcessingJobName": name,
+        "RoleArn": infra.role_arn,
+        "AppSpecification": {"ImageUri": cfg.image("cpu"), "ContainerEntrypoint": ["bash", "-c", script]},
+        "ProcessingInputs": [
+            s3_in("code", code_uri, f"{PROC}/input/code"),
+            s3_in("raw", raw_uri, f"{PROC}/input/raw"),
+            s3_in("config", config_uri, f"{PROC}/input/config"),
+        ],
+        "ProcessingOutputConfig": {"Outputs": [{
+            "OutputName": "processed",
+            "S3Output": {"S3Uri": f"s3://{infra.bucket}/processing/{name}/output", "LocalPath": f"{PROC}/output",
+                         "S3UploadMode": "EndOfJob"},
+        }]},
+        "ProcessingResources": {"ClusterConfig": {"InstanceCount": 1, "InstanceType": p.instance_type,
+                                                  "VolumeSizeInGB": p.volume_size_gb}},
+        "StoppingCondition": {"MaxRuntimeInSeconds": p.max_runtime_s},
+        "Environment": {"SE_LINEAGE_JSON": json.dumps(lineage)},
+        "Tags": tags(cfg, {"GitSha": lineage.get("git_sha", ""), "Stage": "preprocess"}),
+    }
+
+
+def training_job_spec(cfg: Config, infra: Infra, name: str, code_uri: str, data_uri: str, config_uri: str,
+                      mlflow_run_id: str, git_sha: str, smoke: dict | None = None) -> dict:
+    sm = cfg.sagemaker
+    n_folds = cfg.data.n_folds if cfg.train.fold == -1 else 1
+    runtime = sm.max_runtime_s * n_folds
+    hp = {"sagemaker_program": "sm_train.py", "sagemaker_submit_directory": code_uri,
+          "sagemaker_region": cfg.project.region, **(smoke or {})}
+
+    def channel(ch, uri):
+        return {"ChannelName": ch, "DataSource": {"S3DataSource": {
+            "S3DataType": "S3Prefix", "S3Uri": uri, "S3DataDistributionType": "FullyReplicated"}}}
+
+    return {
+        "TrainingJobName": name,
+        "RoleArn": infra.role_arn,
+        "AlgorithmSpecification": {"TrainingImage": cfg.image("gpu"), "TrainingInputMode": "File",
+                                   "MetricDefinitions": TRAIN_METRICS, "EnableSageMakerMetricsTimeSeries": True},
+        "HyperParameters": {k: json.dumps(v) for k, v in hp.items()},
+        "InputDataConfig": [channel("train", data_uri), channel("config", config_uri)],
+        "OutputDataConfig": {"S3OutputPath": f"s3://{infra.bucket}/output"},
+        "ResourceConfig": {"InstanceType": sm.instance_type, "InstanceCount": 1, "VolumeSizeInGB": sm.volume_size_gb},
+        "StoppingCondition": {"MaxRuntimeInSeconds": runtime, "MaxWaitTimeInSeconds": runtime + (sm.max_wait_s - sm.max_runtime_s)},
+        "EnableManagedSpotTraining": sm.use_spot,
+        "CheckpointConfig": {"S3Uri": f"s3://{infra.bucket}/checkpoints/{name}", "LocalPath": "/opt/ml/checkpoints"},
+        "Environment": {"MLFLOW_RUN_ID": mlflow_run_id, "MLFLOW_SECRET_ARN": infra.secret_arn,
+                        "SE_REGION": cfg.project.region},
+        "Tags": tags(cfg, {"GitSha": git_sha, "MlflowRunId": mlflow_run_id, "Stage": "train"}),
+    }
+
+
+# ---------------------------------------------------------------- waiting
+def wait_for(describe, status_key: str, poll_s: int = 30) -> dict:
+    """Poll a Describe* call, printing status transitions, until a terminal state."""
+    last = None
+    while True:
+        d = describe()
+        status = d[status_key]
+        secondary = d.get("SecondaryStatus", "")
+        if (status, secondary) != last:
+            print(f"[{time.strftime('%H:%M:%S')}] {status} {secondary}".rstrip(), flush=True)
+            last = (status, secondary)
+        if status in ("Completed", "Failed", "Stopped"):
+            return d
+        time.sleep(poll_s)
+
+
+def console_url(region: str, kind: str, name: str) -> str:
+    path = {"training": "jobs", "processing": "processing-jobs"}[kind]
+    return f"https://{region}.console.aws.amazon.com/sagemaker/home?region={region}#/{path}/{name}"
