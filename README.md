@@ -1,27 +1,60 @@
 # sentiment-extraction
 
-Extract the span of a tweet that carries its sentiment ([task](docs/task.md)). The model is RoBERTa-base with a
-QA head (`AutoModelForQuestionAnswering`): question = sentiment, context = tweet. It predicts start and end tokens,
-and the answer is sliced from the raw tweet. Preprocessing runs locally by default. Training runs on SageMaker
-spot GPUs. DVC (DagsHub) versions the data and pipeline, MLflow (DagsHub) tracks every run, and every run's logs
-go to CloudWatch.
+Extract the span of a tweet that carries its sentiment ([task](docs/task.md)).
+
+- **Model**: RoBERTa-base with a QA head (`AutoModelForQuestionAnswering`). Question = sentiment,
+  context = tweet. It predicts start and end tokens, and the answer is sliced from the raw tweet.
+- **Training**: 3-fold cross-validation; predictions are a 3-fold ensemble.
+- **Compute**: Training runs on SageMaker, on-demand `ml.g6.xlarge`
+- **Tracking**: DVC (DagsHub) versions the data and pipeline. MLflow (DagsHub) tracks every run. Every run's
+  logs go to CloudWatch.
+
+  
 
 ## Layout
 
-| Path | What |
-| --- | --- |
-| `config/config.yaml` | All pipeline parameters (DVC params). Infra IDs come from SSM, not from here |
-| `src/sentiment_extraction/data/` | `span_codec.py` (tokenize/encode/decode), `preprocess.py` (raw → folds) |
-| `src/sentiment_extraction/training/` | `trainer.py`: masked-loss fine-tuning, best-epoch selection, spot resume |
-| `src/sentiment_extraction/evaluation/` | Word-level Jaccard |
-| `src/sentiment_extraction/tracking/` | Lineage (git, DVC hashes), MLflow helpers, CloudWatch log shipping |
-| `src/sentiment_extraction/pipelines/` | DVC stage commands: run (local or SageMaker) and track each step |
-| `entrypoints/` | Thin scripts that run inside the SageMaker containers |
-| `requirements/sagemaker.txt` | Pinned extra packages for the containers |
-| `infra/terraform/` | `bootstrap/` (state bucket), `modules/ml_platform/` (bucket, role, secret, SSM, log group), `envs/dev/` |
-| `experiments/` | Notebooks (EDA, preprocessing prototype). `src/` is the source of truth |
-| `tests/` | Notebook-parity, config and SageMaker job-spec tests |
-| `reports/` | Git-tracked record of the latest run of each stage (`run.json`) and training metrics |
+```
+sentiment-extraction/
+├── config/
+│   └── config.yaml              # all pipeline parameters (DVC params); infra IDs come from SSM, not here
+├── data/                        # DVC-tracked, pulled from DagsHub
+│   ├── raw/                     # train.csv, inference.csv (Kaggle Tweet Sentiment Extraction)
+│   ├── processed/               # folds, holdout test.csv, inference.csv, meta.json (preprocess output)
+│   └── raw.dvc
+├── docs/
+│   └── task.md                  # problem statement and expected output format
+├── entrypoints/                 # thin scripts that run inside the SageMaker containers
+│   ├── sm_preprocess.py
+│   ├── sm_train.py
+│   └── sm_predict.py
+├── experiments/                 # notebooks (EDA, preprocessing prototype); src/ is the source of truth
+├── infra/terraform/
+│   ├── bootstrap/               # Terraform state bucket
+│   ├── modules/ml_platform/     # bucket, IAM role, secret, SSM params, log group
+│   └── envs/dev/
+├── reports/                     # git-tracked record of the latest run of each stage
+│   ├── preprocess/              # run.json
+│   ├── train/                   # run.json, metrics.json
+│   ├── predict/                 # submission.csv, summary.json, run.json
+│   └── smoke/                   # latest --smoke run
+├── requirements/
+│   └── sagemaker.txt            # pinned extra packages for the containers
+├── scripts/
+│   └── put_mlflow_secret.py     # copy MLflow creds from .env into Secrets Manager
+├── src/sentiment_extraction/
+│   ├── config.py                # config loading, SSM infra lookup
+│   ├── data/                    # span_codec.py (tokenize/encode/decode), preprocess.py (raw -> folds)
+│   ├── training/                # trainer.py: masked-loss fine-tuning, best-epoch selection, spot resume
+│   ├── evaluation/              # metrics.py (word-level Jaccard), submission.py (submission CSV)
+│   ├── inference/               # predict.py: fold-ensemble inference from model.tar.gz
+│   ├── tracking/                # lineage (git, DVC hashes), MLflow helpers, CloudWatch log shipping
+│   └── pipelines/               # DVC stage commands: run (local or SageMaker) and track each step
+├── tests/                       # data, decoding, metrics, trainer, lineage and job-spec tests
+├── dvc.yaml                     # pipeline: preprocess -> train -> predict
+├── dvc.lock
+├── pyproject.toml
+└── uv.lock
+```
 
 ## Setup
 
@@ -133,8 +166,6 @@ and the logits `.npz` files. `data/processed/*.csv` keeps Kaggle's `textID`, so 
 create a new data version.
 
 ## Lineage and reproducibility
-
-Full write-up: [docs/ref/ml-lineage.md](docs/ref/ml-lineage.md).
 
 | Layer | What is recorded | Where |
 | --- | --- | --- |
