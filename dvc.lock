@@ -1,0 +1,50 @@
+schema: '2.0'
+stages:
+  preprocess:
+    cmd: python -m sentiment_extraction.pipelines.preprocess
+    deps:
+    - path: data/raw
+      hash: md5
+      md5: 1b73903fcd652bef0b18f42a3af41810.dir
+      size: 3815227
+      nfiles: 2
+    - path: entrypoints/sm_preprocess.py
+      hash: md5
+      md5: 7afa46d793cb34add2aca159357b24e4
+      size: 1507
+    - path: requirements/sagemaker.txt
+      hash: md5
+      md5: 590486e728254e0f0d53b682b9a85b8f
+      size: 275
+    - path: src/sentiment_extraction/data
+      hash: md5
+      md5: 1805fa95f5e1ffb8e3435d92dfcb6095.dir
+      size: 38401
+      nfiles: 6
+    - path: src/sentiment_extraction/pipelines/preprocess.py
+      hash: md5
+      md5: 1dfe896fa9b4bc4d38656c0cccd4078b
+      size: 5116
+    params:
+      config/config.yaml:
+        data:
+          raw_dir: data/raw
+          train_file: train.csv
+          inference_file: inference.csv
+          processed_dir: data/processed
+          n_folds: 5
+          seed: 42
+        preprocess:
+          tokenizer_name: roberta-base
+          split_punct: true
+          fix_mojibake: true
+          max_len_multiple: 32
+          instance_type: ml.t3.medium
+          volume_size_gb: 5
+          max_runtime_s: 1800
+    outs:
+    - path: data/processed
+      hash: md5
+      md5: ffae61c0c701ddefc8e5ad6e54f98369.dir
+      size: 4021081
+      nfiles: 3
