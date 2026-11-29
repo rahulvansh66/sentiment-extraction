@@ -1,9 +1,8 @@
 """SageMaker Processing entry point. Runs inside the PyTorch CPU DLC.
 
 /opt/ml/processing/input/raw     <- data/raw (content-addressed S3 prefix)
-/opt/ml/processing/input/config  <- config.resolved.yaml
+/opt/ml/processing/input/config  <- config.resolved.yaml + lineage.json (git sha, raw md5, job name, image)
 /opt/ml/processing/output        -> data/processed
-Env: SE_LINEAGE_JSON (git sha, raw md5, job name), set by the launcher.
 """
 import importlib.metadata as md
 import json
@@ -25,7 +24,8 @@ def main():
         split_punct=cfg.preprocess.split_punct, fix_mojibake=cfg.preprocess.fix_mojibake,
         max_len_multiple=cfg.preprocess.max_len_multiple,
     )
-    lineage = json.loads(os.environ.get("SE_LINEAGE_JSON", "{}"))
+    lineage_path = os.path.join(BASE, "input", "config", "lineage.json")
+    lineage = json.load(open(lineage_path)) if os.path.exists(lineage_path) else {}
     lineage["package_versions"] = {p: md.version(p) for p in ("transformers", "tokenizers", "pandas", "scikit-learn")}
     run(os.path.join(BASE, "input", "raw"), os.path.join(BASE, "output"),
         cfg.data.train_file, cfg.data.inference_file, settings, lineage)

@@ -4,7 +4,7 @@ S3 layout (bucket from Terraform):
     code/<git_sha>/sourcedir.tar.gz          immutable per commit
     data/raw/<dvc_md5>/...                   immutable, content-addressed
     data/processed/<dvc_md5>/...
-    runs/<job_name>/config.resolved.yaml     exact config each job ran with
+    runs/<job_name>/config.resolved.yaml     exact config each job ran with (+ lineage.json for Processing)
     processing/<job_name>/output/            Processing job outputs
     output/<job_name>/                       Training model.tar.gz + output.tar.gz
     checkpoints/<job_name>/                  spot checkpoints (expire after 14 days)
@@ -98,6 +98,8 @@ def tags(cfg: Config, extra: dict) -> list[dict]:
 
 
 # ---------------------------------------------------------------- job specs (pure; validated offline in tests)
+# Note: SageMaker limits each Environment value to 256 chars, so structured metadata travels as files in the
+# `config` input (runs/<job_name>/), never as env vars.
 def processing_job_spec(cfg: Config, infra: Infra, name: str, code_uri: str, raw_uri: str, config_uri: str,
                         lineage: dict) -> dict:
     p = cfg.preprocess
@@ -125,7 +127,6 @@ def processing_job_spec(cfg: Config, infra: Infra, name: str, code_uri: str, raw
         "ProcessingResources": {"ClusterConfig": {"InstanceCount": 1, "InstanceType": p.instance_type,
                                                   "VolumeSizeInGB": p.volume_size_gb}},
         "StoppingCondition": {"MaxRuntimeInSeconds": p.max_runtime_s},
-        "Environment": {"SE_LINEAGE_JSON": json.dumps(lineage)},
         "Tags": tags(cfg, {"GitSha": lineage.get("git_sha", ""), "Stage": "preprocess"}),
     }
 

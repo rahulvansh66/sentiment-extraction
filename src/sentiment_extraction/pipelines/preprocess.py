@@ -51,6 +51,7 @@ def run_sagemaker(cfg) -> None:
                "image_digest": smu.image_digest(session, cfg.image("cpu")),
                "config_hash": lin.config_hash(cfg.to_dict()),
                **{k: info[k] for k in ("git_sha", "git_branch", "git_remote")}}
+    smu.put_bytes(s3, infra.bucket, f"runs/{name}/lineage.json", json.dumps(lineage, indent=2).encode())
     spec = smu.processing_job_spec(cfg, infra, name, code_uri, raw_uri, config_uri, lineage)
     sm.create_processing_job(**spec)
     print(f"processing job {name}\n{smu.console_url(cfg.project.region, 'processing', name)}", flush=True)

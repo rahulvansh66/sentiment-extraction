@@ -59,3 +59,15 @@ def test_source_package_layout():
             "sentiment_extraction/__init__.py", "sentiment_extraction/training/trainer.py",
             "sentiment_extraction/data/span_codec.py"} <= names
     assert not any("__pycache__" in n for n in names)
+
+
+def test_environment_values_within_sagemaker_limit():
+    cfg = load_config()
+    long_lineage = {"git_sha": "a" * 40, "raw_uri": "s3://" + "x" * 300}
+    specs = [
+        smu.processing_job_spec(cfg, INFRA, "n", "s3://b/c", "s3://b/r/", "s3://b/cfg/", long_lineage),
+        smu.training_job_spec(cfg, INFRA, "n", "s3://b/c", "s3://b/d/", "s3://b/r/", "r" * 32, "s" * 40),
+    ]
+    for spec in specs:
+        for k, v in spec.get("Environment", {}).items():
+            assert len(v) <= 256, f"{k} is {len(v)} chars (SageMaker max 256)"
