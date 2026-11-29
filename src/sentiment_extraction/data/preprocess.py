@@ -138,8 +138,9 @@ def run(raw_dir: str, out_dir: str, train_file: str, inference_file: str, settin
     meta["lineage"] = lineage or {}
 
     os.makedirs(out_dir, exist_ok=True)
-    train.to_csv(os.path.join(out_dir, "train_folds.csv"), index=False)
-    infer.to_csv(os.path.join(out_dir, "inference.csv"), index=False)
+    # explicit "\n" so the files are byte-identical whether written on Windows or in the Linux container
+    train.to_csv(os.path.join(out_dir, "train_folds.csv"), index=False, lineterminator="\n")
+    infer.to_csv(os.path.join(out_dir, "inference.csv"), index=False, lineterminator="\n")
     with open(os.path.join(out_dir, "meta.json"), "w", encoding="utf-8") as f:
         json.dump(meta, f, indent=2)
 

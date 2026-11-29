@@ -18,23 +18,45 @@ from sentiment_extraction.config import REPO_ROOT
 MLFLOW_KEYS = ("MLFLOW_TRACKING_URI", "MLFLOW_TRACKING_USERNAME", "MLFLOW_TRACKING_PASSWORD")
 
 
-def load_local_credentials(env_file: Path = REPO_ROOT / ".env") -> dict:
-    """Read MLFLOW_* from .env into os.environ (without overriding values already set)."""
+def _read_env_file(env_file: Path) -> dict:
     found = {}
     if env_file.exists():
         for line in env_file.read_text(encoding="utf-8").splitlines():
             line = line.strip()
             if "=" in line and not line.startswith("#"):
                 k, v = line.split("=", 1)
-                k, v = k.strip(), v.strip().strip('"').strip("'")
-                if k in MLFLOW_KEYS:
-                    found[k] = v
-    for k, v in found.items():
-        os.environ.setdefault(k, v)
-    missing = [k for k in MLFLOW_KEYS if not os.environ.get(k)]
-    if missing:
-        raise RuntimeError(f"MLflow credentials missing: {missing} (expected in .env)")
-    return {k: os.environ[k] for k in MLFLOW_KEYS}
+                found[k.strip()] = v.strip().strip('"').strip("'")
+    return found
+
+
+def _authenticates(uri: str, user: str, password: str) -> bool:
+    import requests
+
+    r = requests.get(f"{uri.rstrip('/')}/api/2.0/mlflow/experiments/search", params={"max_results": 1},
+                     auth=(user, password), timeout=30)
+    return r.status_code == 200
+
+
+def load_local_credentials(env_file: Path = REPO_ROOT / ".env") -> dict:
+    """Resolve working DagsHub MLflow credentials from .env (or the environment) into os.environ.
+
+    The password candidates are MLFLOW_TRACKING_PASSWORD, then DAGSHUB_TOKEN (DagsHub accepts an access token as
+    the MLflow password). The first one the server accepts is used, so a stale value fails over instead of
+    silently disabling tracking.
+    """
+    env = {**_read_env_file(env_file), **{k: v for k, v in os.environ.items() if k in MLFLOW_KEYS + ("DAGSHUB_TOKEN",)}}
+    uri, user = env.get("MLFLOW_TRACKING_URI"), env.get("MLFLOW_TRACKING_USERNAME")
+    if not uri or not user:
+        raise RuntimeError("MLFLOW_TRACKING_URI / MLFLOW_TRACKING_USERNAME missing (expected in .env)")
+    for source in ("MLFLOW_TRACKING_PASSWORD", "DAGSHUB_TOKEN"):
+        password = env.get(source)
+        if password and _authenticates(uri, user, password):
+            if source != "MLFLOW_TRACKING_PASSWORD":
+                print(f"note: MLFLOW_TRACKING_PASSWORD rejected by {uri}; using {source}", flush=True)
+            os.environ.update({"MLFLOW_TRACKING_URI": uri, "MLFLOW_TRACKING_USERNAME": user,
+                               "MLFLOW_TRACKING_PASSWORD": password})
+            return {k: os.environ[k] for k in MLFLOW_KEYS}
+    raise RuntimeError(f"No credential in .env authenticates against {uri} (tried MLFLOW_TRACKING_PASSWORD, DAGSHUB_TOKEN)")
 
 
 def load_secret_credentials(secret_arn: str, region: str) -> None:
